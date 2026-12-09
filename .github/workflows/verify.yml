@@ -57,10 +57,11 @@ jobs:
     timeout-minutes: 15
     env:
       COMPOSE_FILE: compose.yaml:compose.production.yaml
+      COMPOSE_PROJECT_NAME: grove-smoke
     steps:
       - uses: actions/checkout@v4
       - run: >-
-          printf '%s\n' APP_DOMAIN=grove.example.test APP_DB_PASSWORD=fixture-runtime-password
+          printf '%s\n' APP_DOMAIN=localhost APP_DB_PASSWORD=fixture-runtime-password
           POSTGRES_PASSWORD=fixture-database-password JWT_SECRET=fixture-only-secret-with-32-characters
           BOOTSTRAP_ADMIN_EMAIL=operations@example.test BOOTSTRAP_ADMIN_PASSWORD=fixture-admin-password
           EMBEDDING_MODE=semantic > .env
@@ -85,5 +86,50 @@ jobs:
           curl --fail --silent -X POST -H "Authorization: Bearer $token" http://localhost:8080/api/auth/logout
           test "$(curl --silent -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
             http://localhost:8080/api/auth/me)" = '401'
+      - name: Rehearse the deployment against the running stack
+        run: |
+          bash -n deploy/github-deploy.sh
+          bash -n deploy/release.sh
+          git clone --quiet --bare . "$RUNNER_TEMP/deployment-origin.git"
+          git --git-dir="$RUNNER_TEMP/deployment-origin.git" update-ref refs/heads/develop "$GITHUB_SHA"
+          git clone --quiet --branch develop "$RUNNER_TEMP/deployment-origin.git" "$HOME/enterprise-rag"
+          cp .env "$HOME/enterprise-rag/.env"
+          bash deploy/release.sh "$GITHUB_SHA"
+          test "$(find "$HOME/grove-backups" -name '*.dump' -size +0c | wc -l)" -eq 1
+          cert=/data/caddy/pki/authorities/local/root.crt
+          for attempt in {1..10}; do
+            if docker compose exec -T edge test -s "$cert"; then break; fi
+            sleep 1
+          done
+          docker compose exec -T edge cat "$cert" > "$RUNNER_TEMP/caddy-root.crt"
+          curl --retry 5 --retry-all-errors --retry-delay 2 --fail --silent --show-error \
+            --cacert "$RUNNER_TEMP/caddy-root.crt" https://localhost/api/health | jq -e '.status == "ready"'
+          test "$(curl --fail --silent --show-error --cacert "$RUNNER_TEMP/caddy-root.crt" \
+            --output /dev/null --write-out '%{http_code}' https://localhost/)" = '200'
       - if: failure()
         run: docker compose logs --no-color
+
+  deploy:
+    name: Deploy website
+    needs: [backend, frontend, deployment-smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && vars.DEPLOY_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: grove-production
+      cancel-in-progress: false
+    environment:
+      name: production
+      url: ${{ vars.DEPLOY_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Deploy the tested commit
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER || 'deploy' }}
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+        run: bash deploy/github-deploy.sh

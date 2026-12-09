@@ -23,6 +23,8 @@ The bootstrap account and sample data are initialized once per database. Update 
 
 For a server deployment, use the [production Compose runbook](deploy/README.md). It covers HTTPS, separate database credentials, migrations, readiness, and backups.
 
+GitHub Actions can also [deploy after each verified push to `develop`](deploy/README.md#deploy-automatically-from-github) and show the live URL in its run summary. The deploy job activates when a hosting server and deployment settings are available.
+
 ### Stage II demonstration
 
 | Account | Role | Password |

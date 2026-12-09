@@ -30,6 +30,23 @@ The production Compose overlay targets one Linux server with Docker Compose, a D
 
 The runtime role can insert and read audit events. Database operators control migrations, schema changes, and audit retention. Keep the edge network dedicated to Caddy and nginx. If the configured subnet overlaps with an existing network, update both the Compose edge subnet and the trusted proxy range in `frontend/nginx.conf` together.
 
+## Deploy automatically from GitHub
+
+Once the first deployment is running, GitHub Actions can update it after every successful push to `develop`. The workflow shows a deployment link and writes an **Open Grove** link to its summary after the public site and API respond.
+
+1. Clone the repository as `~/enterprise-rag` under a dedicated deployment user on the Linux host. Keep the production `.env` in that checkout and complete the initial setup above there. The user needs Docker Compose access, `flock`, and permission to fetch the GitHub repository. For a private repository, grant the server a separate read-only GitHub deploy key.
+2. In GitHub **Settings → Environments**, create `production` and restrict deployments to `develop` if your plan supports environment branch restrictions. Add the environment secrets below. [GitHub environment settings](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+
+   | Secret | Value |
+   | --- | --- |
+   | `DEPLOY_HOST` | SSH hostname or IPv4 address for the deployment server |
+   | `DEPLOY_SSH_KEY` | Dedicated SSH private key for the deployment user on that server |
+   | `DEPLOY_KNOWN_HOSTS` | The server’s SSH host-key entry, checked against its fingerprint through the provider console or another trusted channel |
+
+3. In **Settings → Secrets and variables → Actions → Variables**, create the **repository variable** `DEPLOY_URL` with the public HTTPS origin, such as `https://grove.example.com`. Its hostname must match `APP_DOMAIN`. Set the optional repository variable `DEPLOY_USER` if the SSH user is called something other than `deploy`. The next push to `develop` triggers the deploy job after verification.
+
+The deploy step requires a clean server checkout and rejects a commit superseded by a newer push. Before pausing the API for migration, it builds the images and checks that PostgreSQL can read the catalog of the newly created backup. Backups are stored under `~/grove-backups` and should be moved to encrypted off-host storage according to your retention policy. Deployment uses a short maintenance window on the single server. If a migration or restart fails, use the run log and backup to recover before resuming traffic.
+
 ## Operate and recover
 
 - Monitor `/api/live` for process liveness and `/api/health` for database readiness. Use the `X-Request-ID` response header to correlate 5xx responses with API logs. Logs omit request bodies, search questions, and OAuth callback query strings.
