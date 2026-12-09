@@ -1,1 +1,89 @@
 # Enterprise-RAG
+
+Grove is a permission-aware Enterprise Knowledge Assistant built for the BE Project Stage II. It indexes PDF and UTF-8 TXT documents, retrieves relevant passages from PostgreSQL and pgvector, and returns answers with clickable citations.
+
+## Run locally
+
+You need Docker with Compose. From the repository root:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Edit `.env` and set unique values for `POSTGRES_PASSWORD`, `JWT_SECRET`, and `BOOTSTRAP_ADMIN_PASSWORD`. To seed synthetic documents and the two demo users, set a distinct `DEMO_PASSWORD` of at least 12 characters before starting. Then run:
+
+```powershell
+docker compose up --build -d
+docker compose ps
+```
+
+Open [Grove at localhost:8080](http://localhost:8080) and sign in with `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD`. Semantic mode runs the [pinned MiniLM Sentence Transformers model](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/c9745ed1d9f207416be6d2e6f8de32d1f16199bf) on the API host. The first use downloads its weights. For a quick synthetic demo, set `EMBEDDING_MODE=demo` before initializing the database. Demo embeddings use local lexical hashing. The database records its embedding mode and detects incompatible mode changes. Use a fresh database volume or reindex your documents when switching modes.
+
+The bootstrap account and sample data are initialized once per database. Update accounts through Administration after first start. Compose keeps PostgreSQL and the API on its internal network and binds the web port to loopback. For a hosted deployment, run the same services behind a TLS reverse proxy and use a persistent PostgreSQL/pgvector database, persistent backups, and managed secrets. Set the public HTTPS callback URI if enabling Drive.
+
+### Stage II demonstration
+
+| Account | Role | Password |
+| --- | --- | --- |
+| `amit@example.test` by default | Admin | `BOOTSTRAP_ADMIN_PASSWORD` |
+| `rahul@example.test` | Developer, Employee | `DEMO_PASSWORD` |
+| `priya@example.test` | HR, Employee | `DEMO_PASSWORD` |
+
+1. Ask both Rahul and Priya “What is the salary structure for employees?” Priya can cite the salary policy. Rahul receives a generic insufficient-evidence response.
+2. Open Priya’s citation. The API checks access again before serving the passage.
+3. Sign in as Amit and set the **HR** rule on **Salary structure.txt** to **Deny**. Priya’s next query cannot retrieve the document, and the previous answer is omitted from history while access is revoked.
+4. Upload a PDF as Amit, grant Developer access in Administration, and ask about the uploaded content as Rahul.
+5. Open **Audit activity** to review the upload, permission changes, chat outcomes, and denied access attempts.
+
+All sample salaries and policies are synthetic. PDF ingestion preserves page numbers when the PDF contains selectable text. Scanned PDFs require OCR before upload.
+
+## Authorization and answer generation
+
+```mermaid
+flowchart LR
+    A["Signed-in user"] --> B["Validate JWT and load current roles"]
+    B --> C["Select authorized documents in PostgreSQL"]
+    C --> D["Rank authorized chunks with pgvector"]
+    D --> E{"Relevant passages?"}
+    E -- Yes --> F["Select and validate verbatim evidence"]
+    E -- No --> G["Generic insufficient-evidence response"]
+    F --> H["Answer and citations"]
+    F --> I["Audit outcome"]
+    G --> I
+```
+
+- Local documents are private to their owner by default. Role grants extend access, and an explicit deny for any current role overrides grants and ownership. Admin is a management permission. Administrators can edit document ACLs through an opaque record even when they lack permission to see its title or contents.
+- PostgreSQL materializes the authorized chunk set before exact vector ranking. Search, document lists, citation reads, and chat history apply the same policy. Policy mutations take an exclusive transaction lock while reads take a shared lock, so a local revocation takes effect for subsequent requests when the update commits.
+- Chat history retains references to every chunk used as context. If any of those chunks becomes inaccessible, the API omits the entire turn. Audit events store IDs, decisions, source counts, and timing. Raw questions and answers are stored only in chat history.
+- With no `LLM_BASE_URL`, Grove uses local extractive answers. To use an OpenAI-compatible model, set its API base URL, `LLM_MODEL`, and `LLM_API_KEY` if required. The model sees the question and authorized passages and selects verbatim evidence. The server renders only excerpts it verifies against those passages, and builds citations from database metadata. The model has no tools. This validation checks provenance. Assess relevance and interpretation separately during evaluation.
+- Use an approved model endpoint for sensitive data. A separate embedding and generation server can run locally. `MIN_SIMILARITY` defaults to 0.32 in semantic mode and 0.20 in demo mode.
+
+## Optional Google Drive connector
+
+Create a Google OAuth web client, enable the Drive API, configure the consent screen and register `GOOGLE_REDIRECT_URI` as an authorized redirect URI. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` and restart. The callback for local Compose is `http://localhost:8080/api/drive/callback`. Accounts connecting to Google must use the verified Google email matching their Grove account. [Google Drive API documentation](https://developers.google.com/workspace/drive/api/reference/rest/v3)
+
+An administrator can index or refresh a Google Doc, PDF, or TXT file by supplying its Drive file ID. Drive access follows each user’s own Google permissions, including access inherited on Drive. The connector checks current file accessibility, download capability, and version before retrieval. Changed versions are hidden until an administrator syncs them again, and inaccessible files are excluded when Google is unavailable. The prototype scans up to 300 visible Drive files per access check and uses manual file sync. Slack and Confluence are follow-on integrations.
+
+## API and verification
+
+| Endpoint | Action |
+| --- | --- |
+| `POST /api/auth/login`, `GET /api/auth/me` | Issue a JWT and inspect the signed-in account |
+| `POST /api/documents/upload`, `GET /api/documents` | Index a document and list authorized sources |
+| `GET /api/documents/{document_id}/chunks/{chunk_id}` | Read a cited passage |
+| `POST /api/chat`, `GET /api/chat/history` | Ask a question and read authorized history |
+| `GET/POST /api/admin/users`, `PATCH /api/admin/users/{id}` | Manage accounts and roles |
+| `POST /api/admin/permissions`, `PATCH /api/admin/documents/{id}/owner` | Edit access rules and ownership |
+| `GET /api/admin/audit-logs` | Review recent security and administrative events |
+| `POST /api/drive/connect`, `POST /api/drive/sync` | Connect Drive and index a selected file |
+
+GitHub Actions runs the API tests against PostgreSQL with pgvector and builds the React frontend. To run the backend suite yourself, point `TEST_DATABASE_URL` at a dedicated test database with pgvector support and connect as a role that can create schemas and the extension. Tests create and remove an isolated schema. Omitting the URL runs the unit tests only.
+
+```powershell
+cd backend
+python -m pip install -r requirements-test.txt
+$env:TEST_DATABASE_URL = 'postgresql://USER:PASSWORD@localhost:5432/TEST_DATABASE'
+python -m pytest -q -s
+```
+
+The benchmark uses 24 labeled synthetic questions and reports Recall@5, expected supporting facts in answers, citation quote matches, restricted retrievals, and median local retrieval time. Integration tests cover PDF ingestion, tampered JWTs, direct access attempts, denial precedence, role updates, history filtering, model-context isolation, and Drive authorization with a mocked provider. The benchmark measures demo mode. Measure semantic mode and your chosen model separately before reporting live accuracy or latency.
