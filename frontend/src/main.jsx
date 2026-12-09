@@ -132,7 +132,7 @@ function App() {
       </header>
       {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')}>Dismiss</button></div>}
       <ErrorNote message={loadError} />
-      {currentPage === 'assistant' && <Assistant api={api} onSource={setSource} />}
+      {currentPage === 'assistant' && <Assistant api={api} onSource={setSource} roles={user.roles} />}
       {currentPage === 'library' && <Library api={api} admin={admin} />}
       {currentPage === 'admin' && <Administration api={api} />}
       {currentPage === 'activity' && <Activity api={api} />}

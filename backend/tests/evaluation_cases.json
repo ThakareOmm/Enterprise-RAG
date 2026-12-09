@@ -7,7 +7,7 @@
 ["priya","What does travel reimbursement require?","Travel and expenses.txt","an itemized receipt and manager approval"],
 ["rahul","How do I contact the IT service desk?","IT service desk.txt","Help Desk section of Grove"],
 ["priya","How should I report a lost company laptop?","IT service desk.txt","calling the IT service desk"],
-["rahul","When can we deploy application changes?","Deployment runbook.txt","Tuesday or Thursday"],
+["rahul","When can developers deploy to production?","Deployment runbook.txt","Tuesday or Thursday"],
 ["rahul","How do we roll back a deployment?","Deployment runbook.txt","redeploy the last healthy release tag"],
 ["rahul","How long are PostgreSQL database backups retained?","Database backup guide.txt","30 days"],
 ["rahul","When does the daily backup job run?","Database backup guide.txt","02:00 IST"],

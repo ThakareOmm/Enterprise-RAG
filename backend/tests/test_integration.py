@@ -199,6 +199,20 @@ def test_drive_visibility_is_personal_version_checked_and_fails_closed(workspace
         assert "Drive policy.txt" not in titles(admin)
 
 
+def test_developer_starter_question_answers_from_the_runbook(workspace):
+    client, app, _ = workspace
+    app.state.settings = replace(app.state.settings, llm_base_url="", llm_model="")
+    developer = sign_in(client, "rahul")
+    result = client.post("/api/chat", headers=developer, json={
+        "question": "When can developers deploy to production?", "save_history": False,
+    })
+    assert result.status_code == 200, result.text
+    answer = result.json()
+    assert "Tuesday or Thursday from 14:00 to 16:00 IST" in answer["answer"]
+    assert [source["title"] for source in answer["citations"]] == ["Deployment runbook.txt"]
+    assert ask(client, developer)["answer"] == NO_EVIDENCE
+
+
 def test_evaluation_reports_recall_citations_and_unauthorized_retrieval(workspace):
     client, app, _ = workspace
     accounts = {

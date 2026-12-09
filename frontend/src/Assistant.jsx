@@ -1,14 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUp, BookOpen, FileText, History, ShieldCheck, Sparkles, X } from 'lucide-react'
+import { ArrowRight, ArrowUp, BookOpen, Clock3, Database, FileText, History, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { ErrorNote } from './shared'
 
-const prompts = [
-  ['Find an HR policy', 'What is the salary structure for employees?', ShieldCheck],
-  ['Look up a runbook', 'When can developers deploy to production?', FileText],
-  ['Check workplace guidance', 'How many days of annual leave do employees receive?', BookOpen],
-]
+const leavePrompt = ['Check workplace guidance', 'How many days of annual leave do employees receive?', BookOpen]
+const rolePrompts = {
+  Developer: [
+    ['Look up a runbook', 'When can developers deploy to production?', FileText],
+    ['Check backup retention', 'How long are PostgreSQL database backups retained?', Database],
+    ['Check the on-call rotation', 'When does the engineering on-call rotation change?', Clock3],
+  ],
+  HR: [
+    ['Find an HR policy', 'What is the salary structure for employees?', ShieldCheck],
+    ['Check onboarding', 'When does HR send the new employee onboarding checklist?', FileText],
+    leavePrompt,
+  ],
+  Employee: [
+    leavePrompt,
+    ['Find IT support', 'How do I contact the IT service desk?', FileText],
+    ['Check reimbursement', 'What does travel reimbursement require?', BookOpen],
+  ],
+}
 
-export function Assistant({ api, onSource }) {
+export function Assistant({ api, onSource, roles }) {
+  const promptRole = ['Developer', 'HR'].find(role => roles.includes(role)) ?? 'Employee'
+  const prompts = rolePrompts[promptRole]
   const [question, setQuestion] = useState('')
   const [turns, setTurns] = useState([])
   const [history, setHistory] = useState([])
