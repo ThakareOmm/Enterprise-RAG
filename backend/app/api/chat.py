@@ -6,10 +6,10 @@ from pydantic import BaseModel, Field
 
 from ..db import audit
 from ..dependencies import actor, database, identity, scope
-from ..embeddings import embed
+from ..embeddings import embed, words
 from ..permissions import AUTHORIZED
 from ..rag import answer
-from ..retrieval import search
+from ..retrieval import search, search_keyword
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
 
@@ -46,9 +46,14 @@ def chat(body: Question, request: Request, session=Depends(identity), conn=Depen
     user_id = session.user_id
     reserve_question(conn, user_id)
     conn.commit()
-    vector = embed(settings.embedding_mode, [question])[0]
+    terms = words(question)
+    vector = None if len(terms) == 1 else embed(settings.embedding_mode, [question])[0]
     actor(conn, session)
-    rows = search(conn, scope(request, conn, user_id), vector, settings.min_similarity)
+    search_scope = scope(request, conn, user_id)
+    if vector is None:
+        rows = search_keyword(conn, search_scope, terms[0])
+    else:
+        rows = search(conn, search_scope, vector, settings.min_similarity)
     result, outcome = answer(settings, question, rows, request.app.state.http)
     drive_ids = list({row["document_id"] for row in rows if row["source"] == "drive"})
     if drive_ids:

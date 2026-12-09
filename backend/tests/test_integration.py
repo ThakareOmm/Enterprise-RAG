@@ -213,6 +213,30 @@ def test_developer_starter_question_answers_from_the_runbook(workspace):
     assert ask(client, developer)["answer"] == NO_EVIDENCE
 
 
+def test_single_keyword_returns_cited_passages_with_current_permissions(workspace):
+    client, app, _ = workspace
+    app.state.settings = replace(app.state.settings, llm_base_url="", llm_model="")
+    developer = sign_in(client, "rahul")
+    hr = sign_in(client, "priya")
+
+    def ask_keyword(headers, keyword):
+        response = client.post(
+            "/api/chat", headers=headers, json={"question": keyword, "save_history": False},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    deploy = ask_keyword(developer, "deploy")
+    assert "Tuesday or Thursday from 14:00 to 16:00 IST" in deploy["answer"]
+    assert [source["title"] for source in deploy["citations"]] == ["Deployment runbook.txt"]
+
+    for account, keyword in ((hr, "deploy"), (developer, "salary")):
+        denied = ask_keyword(account, keyword)
+        assert denied["answer"] == NO_EVIDENCE
+        assert denied["citations"] == []
+    assert ask_keyword(hr, "salary")["citations"][0]["title"] == "Salary structure.txt"
+
+
 def test_evaluation_reports_recall_citations_and_unauthorized_retrieval(workspace):
     client, app, _ = workspace
     accounts = {

@@ -16,6 +16,20 @@ ORDER BY distance, id
 LIMIT %(top_k)s
 """
 
+KEYWORD_SEARCH = AUTHORIZED + """, candidates AS MATERIALIZED (
+    SELECT c.id, c.document_id, c.page, c.content, a.title, a.source,
+           to_tsvector('simple', c.content) AS terms
+    FROM authorized a JOIN document_chunks c ON c.document_id = a.id
+), keyword AS (
+    SELECT plainto_tsquery('simple', %(keyword)s) AS query
+)
+SELECT id, document_id, page, content, title, source, ts_rank(terms, query) AS similarity
+FROM candidates CROSS JOIN keyword
+WHERE terms @@ query
+ORDER BY similarity DESC, id
+LIMIT %(top_k)s
+"""
+
 
 def search(conn, scope, embedding, minimum, top_k=5):
     if not any(embedding):
@@ -23,3 +37,7 @@ def search(conn, scope, embedding, minimum, top_k=5):
     return conn.execute(
         SEARCH, scope | {"embedding": pg_vector(embedding), "minimum": minimum, "top_k": top_k},
     ).fetchall()
+
+
+def search_keyword(conn, scope, keyword, top_k=5):
+    return conn.execute(KEYWORD_SEARCH, scope | {"keyword": keyword, "top_k": top_k}).fetchall()
