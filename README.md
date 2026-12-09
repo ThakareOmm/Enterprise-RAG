@@ -14,6 +14,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run-local.ps1
 
 The launcher starts the database, API, and frontend and opens [Grove on port 5173](http://127.0.0.1:5173). It prints the generated login details. Keep the terminal open, then press **Ctrl+C** to stop all three services. Local demo data, credentials, and logs stay under the ignored `.local-tools/local-run` directory. Add `-NoBrowser` to start without opening a browser, or `-Check` to verify startup and stop.
 
+Running the launcher again opens the existing session. Pass `-Stop` to the same command to stop it from another terminal.
+
 ### Docker Compose
 
 For another checkout or a local semantic embedding setup, start Docker and run from the repository root:

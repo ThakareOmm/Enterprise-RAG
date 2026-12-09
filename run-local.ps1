@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Check, [switch]$NoBrowser)
+param([switch]$Check, [switch]$NoBrowser, [switch]$Stop)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -15,6 +15,33 @@ $viteScript = 'node_modules/vite/bin/vite.js'
 $frontendUrl = 'http://127.0.0.1:5173'
 $apiUrl = 'http://127.0.0.1:8000'
 $dbPort = 55433
+$startedAt = [DateTime]::UtcNow
+$lockPath = Join-Path $runtime 'launcher.lock'
+$stopPath = Join-Path $runtime 'stop.request'
+
+function Get-LauncherLock {
+    try {
+        [System.IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    } catch [System.IO.IOException] {
+        $cause = $_.Exception
+        if ($cause.InnerException -is [System.IO.IOException]) { $cause = $cause.InnerException }
+        if (($cause.HResult -band 0xffff) -notin @(32, 33)) { throw }
+    }
+}
+
+function Test-StopRequested {
+    $request = Get-Item -LiteralPath $stopPath -ErrorAction SilentlyContinue
+    $request -and $request.LastWriteTimeUtc -ge $startedAt
+}
+
+function Open-Frontend {
+    if ($NoBrowser -or $Check) { return }
+    try {
+        Start-Process $frontendUrl
+    } catch {
+        Write-Warning "The browser did not open automatically. Open $frontendUrl manually."
+    }
+}
 
 function Test-LoopbackPort([int]$Port) {
     $client = [System.Net.Sockets.TcpClient]::new()
@@ -67,6 +94,7 @@ function Test-AppReady($Url) {
 function Wait-LocalService($Name, $Process, [scriptblock]$TestReady) {
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     while ([DateTime]::UtcNow -lt $deadline) {
+        if (Test-StopRequested) { throw 'Grove startup was stopped.' }
         if ($Process.HasExited) { break }
         if (& $TestReady) { return }
         Start-Sleep -Milliseconds 350
@@ -74,22 +102,43 @@ function Wait-LocalService($Name, $Process, [scriptblock]$TestReady) {
     throw "$Name failed to start. See the logs in $runtime."
 }
 
-foreach ($required in @($node, $python, (Join-Path $root $databaseScript), (Join-Path $frontend $viteScript))) {
-    if (!(Test-Path -LiteralPath $required -PathType Leaf)) {
-        throw "Missing $required. This launcher uses the Windows portable tools. For another checkout, use Docker Compose as described in README.md."
-    }
+if ($Stop -and !(Test-Path -LiteralPath $runtime -PathType Container)) {
+    Write-Host 'Grove is already stopped.'
+    return
 }
 
 New-Item -ItemType Directory -Path $runtime -Force | Out-Null
-$lockPath = Join-Path $runtime 'launcher.lock'
-try {
-    $lock = [System.IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
-} catch [System.IO.IOException] {
-    throw "Another Grove launcher is using $runtime. Use its terminal to stop it."
+$lock = Get-LauncherLock
+if ($Stop) {
+    if (!$lock) {
+        [System.IO.File]::WriteAllText($stopPath, '')
+        $deadline = [DateTime]::UtcNow.AddSeconds(25)
+        do {
+            Start-Sleep -Milliseconds 250
+            $lock = Get-LauncherLock
+        } until ($lock -or [DateTime]::UtcNow -ge $deadline)
+        if (!$lock) { throw 'The launcher did not respond to the stop request. Close its original terminal.' }
+    }
+    $lock.Dispose()
+    Write-Host 'Grove is stopped.'
+    return
+}
+if (!$lock) {
+    if ((Test-AppReady $apiUrl) -and (Test-AppReady $frontendUrl)) {
+        Write-Host "Grove is already running at $frontendUrl"
+        Open-Frontend
+        return
+    }
+    throw 'A Grove launcher holds the lock but is not ready. Wait for startup or run this script with -Stop.'
 }
 
 $services = @()
 try {
+    foreach ($required in @($node, $python, (Join-Path $root $databaseScript), (Join-Path $frontend $viteScript))) {
+        if (!(Test-Path -LiteralPath $required -PathType Leaf)) {
+            throw "Missing $required. This launcher uses the Windows portable tools. For another checkout, use Docker Compose as described in README.md."
+        }
+    }
     foreach ($port in @($dbPort, 8000, 5173)) {
         if (Test-LoopbackPort $port) {
             throw "Port $port is already in use. Stop the existing service before running Grove."
@@ -145,14 +194,8 @@ try {
     Write-Host "Admin: amit@example.test / $($credentials.admin)"
     Write-Host "Demo: rahul@example.test or priya@example.test / $($credentials.demo)"
     Write-Host 'Keep this terminal open. Press Ctrl+C to stop Grove.'
-    if (!$NoBrowser) {
-        try {
-            Start-Process $frontendUrl
-        } catch {
-            Write-Warning "The browser did not open automatically. Open $frontendUrl manually."
-        }
-    }
-    while ($true) {
+    Open-Frontend
+    while (!(Test-StopRequested)) {
         if ($services | Where-Object { $_.HasExited }) {
             throw "A Grove service stopped. See the logs in $runtime."
         }
