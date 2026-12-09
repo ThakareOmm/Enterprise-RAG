@@ -8,9 +8,10 @@ from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, Field
 
 from .. import drive
-from ..db import audit, lock_policy
+from ..db import audit, remove_document_history
 from ..dependencies import actor, database, identity
 from ..ingestion import MAX_BYTES, display_title, prepare_document, save_chunks
+from ..security import Session
 
 router = APIRouter(prefix="/drive", tags=["Google Drive"])
 
@@ -20,20 +21,21 @@ def services(request):
 
 
 @router.get("/status")
-def status(request: Request, user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id)
+def status(request: Request, session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session)
+    user_id = session.user_id
     settings, _ = services(request)
     account = conn.execute("SELECT email FROM drive_accounts WHERE user_id = %s", (user_id,)).fetchone()
     return {"enabled": drive.enabled(settings), "email": account["email"] if account else None}
 
 
 @router.post("/connect")
-def connect(request: Request, user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id, write=True)
+def connect(request: Request, session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, write=True)
     settings, _ = services(request)
     if not drive.enabled(settings):
         raise HTTPException(503, "Google Drive is unavailable.")
-    return {"url": drive.authorization(settings, conn, user_id)}
+    return {"url": drive.authorization(settings, conn, session)}
 
 
 @router.get("/callback", include_in_schema=False)
@@ -43,7 +45,8 @@ def callback(request: Request, state: str = "", code: str = "", conn=Depends(dat
     if not drive.enabled(settings) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", state):
         return failure
     row = conn.execute(
-        """DELETE FROM drive_states WHERE state = %s AND expires_at > now() RETURNING user_id, verifier""",
+        """DELETE FROM drive_states WHERE state = %s AND expires_at > now()
+           RETURNING user_id, verifier, session_id""",
         (state,),
     ).fetchone()
     conn.commit()
@@ -51,7 +54,7 @@ def callback(request: Request, state: str = "", code: str = "", conn=Depends(dat
         return failure
     try:
         profile, token = drive.exchange(settings, client, code, row["verifier"])
-        user = actor(conn, row["user_id"], write=True)
+        user = actor(conn, Session(row["user_id"], row["session_id"]), write=True)
         if profile.get("email_verified") is not True or profile.get("email", "").lower() != user["email"]:
             audit(conn, "drive.connect_denied", user["id"])
             return failure
@@ -69,8 +72,9 @@ def callback(request: Request, state: str = "", code: str = "", conn=Depends(dat
 
 
 @router.delete("/connection", status_code=204)
-def disconnect(user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id, write=True)
+def disconnect(session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, write=True)
+    user_id = session.user_id
     conn.execute("DELETE FROM drive_states WHERE user_id = %s", (user_id,))
     conn.execute("DELETE FROM drive_accounts WHERE user_id = %s", (user_id,))
     audit(conn, "drive.disconnected", user_id)
@@ -92,8 +96,9 @@ def metadata(client, url, headers):
 
 
 @router.post("/sync")
-def sync(body: FileSelection, request: Request, user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id, admin=True)
+def sync(body: FileSelection, request: Request, session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, admin=True)
+    user_id = session.user_id
     settings, client = services(request)
     account = conn.execute(
         "SELECT generation FROM drive_accounts WHERE user_id = %s", (user_id,),
@@ -126,7 +131,7 @@ def sync(body: FileSelection, request: Request, user_id=Depends(identity), conn=
                 if len(data) > MAX_BYTES:
                     raise HTTPException(422, "Drive files must be at most 10 MB.")
         rows = prepare_document(settings.embedding_mode, bytes(data), title)
-        actor(conn, user_id, admin=True, write=True)
+        actor(conn, session, admin=True, write=True)
         current = conn.execute("SELECT generation FROM drive_accounts WHERE user_id = %s", (user_id,)).fetchone()
         if current != account or metadata(client, url, headers)["version"] != file["version"]:
             raise HTTPException(409, "The Drive account or file changed during sync. Try again.")
@@ -135,12 +140,13 @@ def sync(body: FileSelection, request: Request, user_id=Depends(identity), conn=
     doc = conn.execute(
         """INSERT INTO documents (source, external_id, title, source_version) VALUES ('drive', %s, %s, %s)
            ON CONFLICT (source, external_id) DO UPDATE SET title = excluded.title,
-                   source_version = excluded.source_version
+                   source_version = excluded.source_version, version = documents.version + 1, updated_at = now()
            WHERE documents.source_version IS DISTINCT FROM excluded.source_version
            RETURNING id""",
         (body.file_id, title, str(file["version"])),
     ).fetchone()
     if doc:
+        remove_document_history(conn, doc["id"])
         conn.execute("DELETE FROM document_chunks WHERE document_id = %s", (doc["id"],))
         save_chunks(conn, doc["id"], rows)
         audit(conn, "drive.synced", user_id, chunks=len(rows))

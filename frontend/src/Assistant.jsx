@@ -16,6 +16,9 @@ export function Assistant({ api, onSource }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [historyError, setHistoryError] = useState('')
+  const [saveHistory, setSaveHistory] = useState(true)
+  const [confirmClear, setConfirmClear] = useState(false)
+  const [clearing, setClearing] = useState(false)
   const input = useRef(null)
   const end = useRef(null)
 
@@ -26,11 +29,11 @@ export function Assistant({ api, onSource }) {
   async function ask(event) {
     event.preventDefault()
     const submitted = question.trim()
-    if (!submitted || loading) return
+    if (!submitted || loading || clearing) return
     setError('')
     setLoading(true)
     try {
-      const reply = await api('/chat', { method: 'POST', body: { question: submitted } })
+      const reply = await api('/chat', { method: 'POST', body: { question: submitted, save_history: saveHistory } })
       setTurns(items => [...items, reply])
       setQuestion('')
       setShowHistory(false)
@@ -46,8 +49,25 @@ export function Assistant({ api, onSource }) {
     if (showHistory) return setShowHistory(false)
     setHistory([])
     setHistoryError('')
+    setConfirmClear(false)
     setShowHistory(true)
     try { setHistory(await api('/chat/history')) } catch (failure) { setHistoryError(failure.message) }
+  }
+
+  async function clearHistory() {
+    setClearing(true)
+    try {
+      await api('/chat/history', { method: 'DELETE' })
+      setHistory([])
+      setTurns(items => items.filter(item => item.id === null))
+      setConfirmClear(false)
+      setHistoryError('')
+      onSource(null)
+    } catch (failure) {
+      setHistoryError(failure.message)
+    } finally {
+      setClearing(false)
+    }
   }
 
   return <section className="assistant">
@@ -62,6 +82,12 @@ export function Assistant({ api, onSource }) {
       {history.map(item => <button key={item.id} onClick={() => { setTurns([item]); setShowHistory(false); onSource(null) }}>
         {item.question}<ArrowRight size={15} />
       </button>)}
+      {history.length > 0 && (confirmClear
+        ? <div className="actions history-actions">
+          <button className="danger" disabled={clearing || loading} onClick={clearHistory}>Delete saved history</button>
+          <button disabled={clearing} onClick={() => setConfirmClear(false)}>Cancel</button>
+        </div>
+        : <button disabled={loading} onClick={() => setConfirmClear(true)}>Clear history</button>)}
     </section>}
     {!turns.length && <div className="assistant-hero">
       <span className="hero-logo"><Sparkles size={24} /></span>
@@ -74,10 +100,10 @@ export function Assistant({ api, onSource }) {
       </div>
     </div>}
     <div className="turns" aria-live="polite">
-      {turns.map(turn => <div className="turn" key={turn.id}>
+      {turns.map((turn, index) => <div className="turn" key={turn.id ?? `unsaved-${index}`}>
         <div className="question-text">{turn.question}</div>
         <div className="reply"><span className="reply-icon"><Sparkles size={17} /></span><div className="reply-content">
-          <h2>Grove</h2><div className="answer">{turn.answer}</div>
+          <h2>Grove {turn.id === null && <small>· Unsaved</small>}</h2><div className="answer">{turn.answer}</div>
           {!!turn.citations.length && <div className="citations" aria-label="Sources">{turn.citations.map((source, index) =>
             <button key={index} onClick={() => onSource(source)}><strong>{index + 1}</strong><FileText size={15} />{source.title}{source.page && ` · p. ${source.page}`}</button>
           )}</div>}
@@ -93,9 +119,12 @@ export function Assistant({ api, onSource }) {
         <textarea id="question" ref={input} value={question} rows={2} maxLength={2000} onChange={event => setQuestion(event.target.value)}
           placeholder="Ask a question about your documents…"
           onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form.requestSubmit() } }} />
-        <button className="primary icon-button" aria-label="Send question" disabled={loading || !question.trim()}><ArrowUp size={20} /></button>
+        <button className="primary icon-button" aria-label="Send question" disabled={loading || clearing || !question.trim()}><ArrowUp size={20} /></button>
       </form>
-      <p><ShieldCheck size={14} /> Grove searches documents your account can access.</p>
+      <div className="composer-options">
+        <label className="check"><input type="checkbox" checked={saveHistory} onChange={event => setSaveHistory(event.target.checked)} /> Save to history</label>
+        <span><ShieldCheck size={14} /> Searches documents your account can access.</span>
+      </div>
     </div>
   </section>
 }

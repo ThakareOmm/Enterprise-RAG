@@ -36,8 +36,8 @@ class OwnerUpdate(BaseModel):
 
 
 @router.get("/users")
-def users(user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id, admin=True)
+def users(session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, admin=True)
     return conn.execute(
         """SELECT id, email, active,
            ARRAY(SELECT role FROM user_roles WHERE user_id = users.id ORDER BY role) AS roles
@@ -46,8 +46,9 @@ def users(user_id=Depends(identity), conn=Depends(database, scope="function")):
 
 
 @router.post("/users", status_code=201)
-def add_user(body: UserCreate, user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id, admin=True, write=True)
+def add_user(body: UserCreate, session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, admin=True, write=True)
+    user_id = session.user_id
     email = body.email.strip().lower()
     if email.count("@") != 1 or not all(email.split("@")) or any(char.isspace() for char in email) or chr(0) in email:
         raise HTTPException(422, "Enter a valid email address.")
@@ -63,8 +64,9 @@ def add_user(body: UserCreate, user_id=Depends(identity), conn=Depends(database,
 
 
 @router.patch("/users/{target_id}")
-def update_user(target_id: int, body: UserUpdate, user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id, admin=True, write=True)
+def update_user(target_id: int, body: UserUpdate, session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, admin=True, write=True)
+    user_id = session.user_id
     roles = sorted(set(body.roles))
     if target_id == user_id and (not body.active or "Admin" not in roles):
         raise HTTPException(409, "You must keep your own admin account active.")
@@ -73,17 +75,20 @@ def update_user(target_id: int, body: UserUpdate, user_id=Depends(identity), con
     ).fetchone()
     if not updated:
         raise HTTPException(404, "Account unavailable.")
+    if not body.active:
+        conn.execute("DELETE FROM auth_sessions WHERE user_id = %s", (target_id,))
     replace_roles(conn, target_id, roles)
     audit(conn, "user.updated", user_id, target_user_id=target_id, roles=roles, active=body.active)
     return updated | {"roles": roles}
 
 
 @router.get("/documents")
-def catalog(user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id, admin=True)
+def catalog(session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, admin=True)
+    user_id = session.user_id
     return conn.execute(
         AUTHORIZED + """
-        SELECT d.id, a.title, d.source, d.created_at, d.owner_id, COALESCE(
+        SELECT d.id, a.title, d.source, d.created_at, d.updated_at, d.version, d.owner_id, COALESCE(
             (SELECT jsonb_object_agg(p.role, p.can_read) FROM document_permissions p WHERE p.document_id = d.id),
             '{}'::jsonb
         ) AS permissions
@@ -96,8 +101,9 @@ def catalog(user_id=Depends(identity), conn=Depends(database, scope="function"))
 
 
 @router.patch("/documents/{document_id}/owner")
-def transfer(document_id: UUID, body: OwnerUpdate, user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id, admin=True, write=True)
+def transfer(document_id: UUID, body: OwnerUpdate, session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, admin=True, write=True)
+    user_id = session.user_id
     owner = conn.execute("SELECT id FROM users WHERE id = %s AND active", (body.owner_id,)).fetchone()
     if not owner:
         raise HTTPException(404, "Active owner unavailable.")
@@ -112,8 +118,9 @@ def transfer(document_id: UUID, body: OwnerUpdate, user_id=Depends(identity), co
 
 
 @router.post("/permissions")
-def update_policy(body: Policy, user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id, admin=True, write=True)
+def update_policy(body: Policy, session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, admin=True, write=True)
+    user_id = session.user_id
     if not conn.execute(
         "SELECT 1 FROM documents WHERE id = %s AND source <> 'drive'", (body.document_id,),
     ).fetchone():
@@ -133,8 +140,8 @@ def update_policy(body: Policy, user_id=Depends(identity), conn=Depends(database
 
 
 @router.get("/audit-logs")
-def audit_logs(user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id, admin=True)
+def audit_logs(session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, admin=True)
     return conn.execute(
         "SELECT id, user_id, event_type, detail, created_at FROM audit_logs ORDER BY id DESC LIMIT 100",
     ).fetchall()

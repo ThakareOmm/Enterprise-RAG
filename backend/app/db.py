@@ -23,6 +23,22 @@ def audit(conn, event_type, user_id=None, **detail):
     )
 
 
+def migration_files():
+    root = Path(__file__).parent
+    return [root / "schema.sql", *sorted((root / "migrations").glob("*.sql"))]
+
+
+def migrate(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
+        name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()
+    )""")
+    applied = {row["name"] for row in conn.execute("SELECT name FROM schema_migrations")}
+    for path in migration_files():
+        if path.name not in applied:
+            conn.execute(path.read_text(encoding="utf-8"))
+            conn.execute("INSERT INTO schema_migrations (name) VALUES (%s)", (path.name,))
+
+
 def create_user(conn, email, password, roles):
     user = conn.execute(
         "INSERT INTO users (email, password_hash) VALUES (%s, %s) RETURNING id",
@@ -38,6 +54,15 @@ def replace_roles(conn, user_id, roles):
         "INSERT INTO user_roles (user_id, role) SELECT %s, unnest(%s::text[])",
         (user_id, roles),
     )
+
+
+def remove_document_history(conn, document_id):
+    return conn.execute(
+        """DELETE FROM chat_history WHERE context_chunk_ids && ARRAY(
+            SELECT id FROM document_chunks WHERE document_id = %s
+        )""",
+        (document_id,),
+    ).rowcount
 
 
 def seed_demo(conn, settings, admin_id):
@@ -61,21 +86,38 @@ def seed_demo(conn, settings, admin_id):
         save_chunks(conn, doc["id"], rows)
 
 
+def embedding_id(settings):
+    return f"{MODEL}@{MODEL_REVISION}" if settings.embedding_mode == "semantic" else "demo-lexical-v1"
+
+
+def verify_database(conn, settings):
+    applied = {row["name"] for row in conn.execute("SELECT name FROM schema_migrations")}
+    if applied != {path.name for path in migration_files()}:
+        raise ValueError("The database schema does not match this release. Run the matching migrations first.")
+    values = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM settings")}
+    if values.get("embedding_id") != embedding_id(settings):
+        raise ValueError("The database uses a different embedding model. Rebuild the index in a new database.")
+    if "bootstrap_admin" not in values:
+        raise ValueError("The workspace has not been initialized.")
+    if settings.production and "demo_seeded" in values:
+        raise ValueError("Production requires a database that has never been seeded with demo accounts.")
+
+
 def initialize(conn, settings):
     lock_policy(conn, shared=False)
-    conn.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
-    embedding_id = f"{MODEL}@{MODEL_REVISION}" if settings.embedding_mode == "semantic" else "demo-lexical-v1"
+    migrate(conn)
     conn.execute(
-        "INSERT INTO settings VALUES ('embedding_id', %s) ON CONFLICT DO NOTHING", (embedding_id,),
+        "INSERT INTO settings VALUES ('embedding_id', %s) ON CONFLICT DO NOTHING", (embedding_id(settings),),
     )
-    if conn.execute("SELECT value FROM settings WHERE key = 'embedding_id'").fetchone()["value"] != embedding_id:
-        raise ValueError("The database uses a different embedding model. Rebuild the index in a new database.")
     init = conn.execute("SELECT value FROM settings WHERE key = 'bootstrap_admin'").fetchone()
     if init:
         admin_id = int(init["value"])
     else:
+        if not settings.bootstrap_email or not settings.bootstrap_password:
+            raise ValueError("Set bootstrap credentials before starting a new database.")
         admin_id = create_user(conn, settings.bootstrap_email, settings.bootstrap_password, ["Admin"])
         conn.execute("INSERT INTO settings VALUES ('bootstrap_admin', %s)", (str(admin_id),))
+    verify_database(conn, settings)
     if settings.demo_password and not conn.execute("SELECT 1 FROM settings WHERE key = 'demo_seeded'").fetchone():
         seed_demo(conn, settings, admin_id)
         conn.execute("INSERT INTO settings VALUES ('demo_seeded', 'yes')")

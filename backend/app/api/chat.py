@@ -16,19 +16,38 @@ router = APIRouter(prefix="/chat", tags=["Chat"])
 
 class Question(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    save_history: bool = True
+
+
+def reserve_question(conn, user_id):
+    allowed = conn.execute(
+        """INSERT INTO chat_rate_limits (user_id, requests) VALUES (%s, 1)
+           ON CONFLICT (user_id) DO UPDATE SET
+               requests = CASE WHEN chat_rate_limits.window_started_at <= now() - interval '1 minute'
+                   THEN 1 ELSE chat_rate_limits.requests + 1 END,
+               window_started_at = CASE WHEN chat_rate_limits.window_started_at <= now() - interval '1 minute'
+                   THEN now() ELSE chat_rate_limits.window_started_at END
+           WHERE chat_rate_limits.requests < 12
+              OR chat_rate_limits.window_started_at <= now() - interval '1 minute'
+           RETURNING requests""", (user_id,),
+    ).fetchone()
+    if not allowed:
+        raise HTTPException(429, "Question limit reached. Try again in a minute.", headers={"Retry-After": "60"})
 
 
 @router.post("")
-def chat(body: Question, request: Request, user_id=Depends(identity), conn=Depends(database, scope="function")):
+def chat(body: Question, request: Request, session=Depends(identity), conn=Depends(database, scope="function")):
     question = body.question.strip()
     if not question or chr(0) in question:
         raise HTTPException(422, "Enter a valid question.")
     started = perf_counter()
     settings = request.app.state.settings
-    actor(conn, user_id)
+    actor(conn, session)
+    user_id = session.user_id
+    reserve_question(conn, user_id)
     conn.commit()
     vector = embed(settings.embedding_mode, [question])[0]
-    actor(conn, user_id)
+    actor(conn, session)
     rows = search(conn, scope(request, conn, user_id), vector, settings.min_similarity)
     result, outcome = answer(settings, question, rows, request.app.state.http)
     drive_ids = list({row["document_id"] for row in rows if row["source"] == "drive"})
@@ -41,11 +60,13 @@ def chat(body: Question, request: Request, user_id=Depends(identity), conn=Depen
             rows = []
             result, outcome = answer(settings, question, rows, request.app.state.http)
     context_ids = list(dict.fromkeys(row["document_id"] for row in rows))
-    history = conn.execute(
-        """INSERT INTO chat_history (user_id, question, response, context_chunk_ids)
-           VALUES (%s, %s, %s, %s) RETURNING id, created_at""",
-        (user_id, question, Jsonb(result), [row["id"] for row in rows]),
-    ).fetchone()
+    history = {"id": None, "created_at": None}
+    if body.save_history:
+        history = conn.execute(
+            """INSERT INTO chat_history (user_id, question, response, context_chunk_ids)
+               VALUES (%s, %s, %s, %s) RETURNING id, created_at""",
+            (user_id, question, Jsonb(result), [row["id"] for row in rows]),
+        ).fetchone()
     audit(
         conn, "chat.completed", user_id, outcome=outcome, source_count=len(context_ids),
         elapsed_ms=round((perf_counter() - started) * 1000),
@@ -54,8 +75,9 @@ def chat(body: Question, request: Request, user_id=Depends(identity), conn=Depen
 
 
 @router.get("/history")
-def history(request: Request, user_id=Depends(identity), conn=Depends(database, scope="function")):
-    actor(conn, user_id)
+def history(request: Request, session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session)
+    user_id = session.user_id
     history = conn.execute(
         AUTHORIZED + """
         SELECT h.id, h.question, h.response, h.created_at
@@ -71,3 +93,10 @@ def history(request: Request, user_id=Depends(identity), conn=Depends(database, 
         scope(request, conn, user_id),
     ).fetchall()
     return [entry | entry.pop("response") for entry in history]
+
+
+@router.delete("/history", status_code=204)
+def clear_history(session=Depends(identity), conn=Depends(database, scope="function")):
+    actor(conn, session, write=True)
+    removed = conn.execute("DELETE FROM chat_history WHERE user_id = %s", (session.user_id,)).rowcount
+    audit(conn, "chat.history_cleared", session.user_id, removed_history=removed)

@@ -1,0 +1,60 @@
+services:
+  db:
+    restart: unless-stopped
+
+  api:
+    image: ${GROVE_API_IMAGE:-grove-api:local}
+    environment:
+      APP_MODE: production
+      MIGRATE_ON_START: "false"
+      PGUSER: grove_runtime
+      PGPASSWORD: ${APP_DB_PASSWORD:?Set the runtime database password}
+    restart: unless-stopped
+
+  migrate:
+    image: ${GROVE_API_IMAGE:-grove-api:local}
+    profiles: [maintenance]
+    env_file: .env
+    environment:
+      APP_MODE: production
+      PGHOST: db
+      PGDATABASE: knowledge
+      PGUSER: knowledge
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - models:/models
+    command: ["python", "-m", "app.maintenance", "migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    restart: unless-stopped
+    networks: [default, edge]
+
+  edge:
+    image: caddy:2-alpine
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Set the public DNS name for HTTPS}
+    ports:
+      - "80:80"
+      - "443:443"
+    networks: [edge]
+    depends_on:
+      web:
+        condition: service_started
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.42.0/24

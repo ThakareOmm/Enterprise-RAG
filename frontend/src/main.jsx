@@ -2,23 +2,23 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ArrowRight, BookOpen, Clock3, Database, LogOut, MessageSquare,
-  Settings2, ShieldCheck,
+  Settings2, ShieldCheck, UserRound,
 } from 'lucide-react'
 import { makeApi } from './api'
 import { Assistant, SourceReader } from './Assistant'
-import { Library, Administration, Activity } from './WorkspacePages'
+import { Library, Administration, Activity, Account } from './WorkspacePages'
 import { Brand, ErrorNote } from './shared'
 import './styles.css'
 
-const TOKEN_KEY = 'grove-session'
 const sections = [
   ['assistant', 'Assistant', MessageSquare],
   ['library', 'Document library', BookOpen],
   ['admin', 'Administration', Settings2, true],
   ['activity', 'Audit activity', Clock3, true],
+  ['account', 'My account', UserRound],
 ]
 
-function SignIn({ api, onLogin }) {
+function SignIn({ api, onLogin, notice }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -28,8 +28,8 @@ function SignIn({ api, onLogin }) {
     setBusy(true)
     setError('')
     try {
-      const data = await api('/auth/login', { method: 'POST', body: values })
-      onLogin(data.access_token)
+      await api('/auth/login', { method: 'POST', body: values })
+      onLogin()
     } catch (failure) {
       setError(failure.message)
     } finally {
@@ -46,6 +46,7 @@ function SignIn({ api, onLogin }) {
     </section>
     <section className="login-main"><form onSubmit={signIn} className="login-form">
       <h2>Sign in</h2><p>Use your workspace account to continue.</p>
+      {notice && <p className="feedback success" role="status">{notice}</p>}
       <label>Email<input name="email" type="email" placeholder="you@company.com" autoComplete="username" required maxLength={254} /></label>
       <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
       <ErrorNote message={error} />
@@ -55,31 +56,29 @@ function SignIn({ api, onLogin }) {
 }
 
 function App() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY))
   const [user, setUser] = useState(null)
+  const [checking, setChecking] = useState(true)
   const [page, setPage] = useState('assistant')
   const [source, setSource] = useState(null)
   const [notice, setNotice] = useState('')
   const [loadError, setLoadError] = useState('')
   const [sessionCheck, setSessionCheck] = useState(0)
 
-  const signOut = useCallback(() => {
-    sessionStorage.removeItem(TOKEN_KEY)
-    setToken(null)
+  const clearUser = useCallback(() => {
     setUser(null)
     setSource(null)
     setPage('assistant')
     setLoadError('')
   }, [])
-  const api = useMemo(() => makeApi(token, signOut), [token, signOut])
+  const api = useMemo(() => makeApi(clearUser), [clearUser])
 
   useEffect(() => {
-    if (!token) return
     let active = true
     api('/auth/me').then(account => active && setUser(account))
-      .catch(error => active && setLoadError(error.message))
+      .catch(error => active && error.status !== 401 && setLoadError(error.message))
+      .finally(() => active && setChecking(false))
     return () => { active = false }
-  }, [api, token, sessionCheck])
+  }, [api, sessionCheck])
 
   useEffect(() => {
     const query = new URLSearchParams(window.location.search)
@@ -89,16 +88,27 @@ function App() {
     window.history.replaceState({}, '', window.location.pathname)
   }, [])
 
-  function signIn(nextToken) {
-    sessionStorage.setItem(TOKEN_KEY, nextToken)
-    setToken(nextToken)
+  function checkSession() {
+    setChecking(true)
+    setLoadError('')
+    setSessionCheck(value => value + 1)
   }
 
-  if (!token) return <SignIn api={api} onLogin={signIn} />
-  if (!user) return <main className="loading-screen">
+  async function signOut() {
+    setLoadError('')
+    try {
+      await api('/auth/logout', { method: 'POST' })
+      clearUser()
+    } catch (error) {
+      if (error.status !== 401) setLoadError(error.message)
+    }
+  }
+
+  if (checking || (!user && loadError)) return <main className="loading-screen">
     <Brand /><p role="status">{loadError || 'Opening your workspace…'}</p>
-    {loadError && <div className="actions"><button onClick={() => { setLoadError(''); setSessionCheck(value => value + 1) }}>Retry</button><button onClick={signOut}>Sign out</button></div>}
+    {loadError && <div className="actions"><button onClick={checkSession}>Retry</button></div>}
   </main>
+  if (!user) return <SignIn api={api} onLogin={() => { setNotice(''); checkSession() }} notice={notice} />
   const admin = user.roles.includes('Admin')
   const currentPage = !admin && ['admin', 'activity'].includes(page) ? 'assistant' : page
   return <div className="workspace">
@@ -121,10 +131,15 @@ function App() {
         <div className="status"><ShieldCheck size={16} /> <span>Permission-aware access</span></div>
       </header>
       {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')}>Dismiss</button></div>}
+      <ErrorNote message={loadError} />
       {currentPage === 'assistant' && <Assistant api={api} onSource={setSource} />}
       {currentPage === 'library' && <Library api={api} admin={admin} />}
       {currentPage === 'admin' && <Administration api={api} />}
       {currentPage === 'activity' && <Activity api={api} />}
+      {currentPage === 'account' && <Account api={api} user={user} onPasswordChanged={() => {
+        clearUser()
+        setNotice('Password updated. Sign in again with your new password.')
+      }} />}
     </main>
     {source && <SourceReader api={api} source={source} onClose={() => setSource(null)} />}
   </div>

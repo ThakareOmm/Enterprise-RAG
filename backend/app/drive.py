@@ -52,11 +52,13 @@ def account_token(settings, client, conn, user_id):
     return refresh(client, settings, account["encrypted_token"]) if account else None
 
 
-def authorization(settings, conn, user_id):
+def authorization(settings, conn, session):
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
-    conn.execute("DELETE FROM drive_states WHERE expires_at < now() OR user_id = %s", (user_id,))
+    conn.execute("DELETE FROM drive_states WHERE expires_at < now() OR user_id = %s", (session.user_id,))
     conn.execute(
-        "INSERT INTO drive_states VALUES (%s, %s, now() + interval '8 minutes', %s)", (state, user_id, verifier),
+        """INSERT INTO drive_states (state, user_id, expires_at, verifier, session_id)
+           VALUES (%s, %s, now() + interval '8 minutes', %s, %s)""",
+        (state, session.user_id, verifier, session.id),
     )
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     return AUTH_URL + "?" + urlencode({

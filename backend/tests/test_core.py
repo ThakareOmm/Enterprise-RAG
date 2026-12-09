@@ -1,5 +1,6 @@
 from dataclasses import replace
 import json
+from uuid import uuid4
 
 import httpx
 import jwt
@@ -11,12 +12,32 @@ from app.config import Settings
 from app.embeddings import demo_vector
 from app.ingestion import chunk_pages, prepare_document
 from app.rag import NO_EVIDENCE, answer
-from app.security import issue_token, token_user
+from app.security import Session, issue_token, token_session
 
 TEST_SETTINGS = Settings(
     "a-test-only-secret-of-sufficient-length", "amit@example.test", "test-only-admin-password",
     "test-only-demo-password", "demo", 0.20, "", "", "", "", "", "",
 )
+
+
+def test_production_settings_require_https_and_disable_demo(monkeypatch):
+    monkeypatch.setenv("APP_MODE", "production")
+    monkeypatch.setenv("JWT_SECRET", TEST_SETTINGS.jwt_secret)
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_PASSWORD", "")
+    monkeypatch.setenv("EMBEDDING_MODE", "semantic")
+    monkeypatch.setenv("DEMO_PASSWORD", "")
+    monkeypatch.setenv("LLM_BASE_URL", "https://models.example.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "approved-model")
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "")
+    settings = Settings.from_env()
+    assert settings.session_cookie == "__Host-grove-session"
+    monkeypatch.setenv("LLM_BASE_URL", "http://models.example.test/v1")
+    with pytest.raises(ValueError, match="requires HTTPS"):
+        Settings.from_env()
+    monkeypatch.setenv("DEMO_PASSWORD", TEST_SETTINGS.demo_password)
+    with pytest.raises(ValueError, match="disables demo accounts"):
+        Settings.from_env()
 
 
 def test_pdf_ingestion_retains_page():
@@ -49,11 +70,12 @@ def test_long_pages_are_split_with_overlap_without_short_duplicate():
 
 
 def test_signed_token_and_forged_identity():
-    token = issue_token(TEST_SETTINGS.jwt_secret, 15)
-    assert token_user(TEST_SETTINGS.jwt_secret, token) == 15
+    identity = Session(15, uuid4())
+    token = issue_token(TEST_SETTINGS.jwt_secret, identity)
+    assert token_session(TEST_SETTINGS.jwt_secret, token) == identity
     forged = jwt.encode({"sub": "1", "roles": ["Admin"]}, "other-secret-0123456789-9876543210", algorithm="HS256")
     with pytest.raises(HTTPException) as failure:
-        token_user(TEST_SETTINGS.jwt_secret, forged)
+        token_session(TEST_SETTINGS.jwt_secret, forged)
     assert failure.value.status_code == 401
 
 

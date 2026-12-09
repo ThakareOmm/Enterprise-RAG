@@ -21,6 +21,8 @@ Open [Grove at localhost:8080](http://localhost:8080) and sign in with `BOOTSTRA
 
 The bootstrap account and sample data are initialized once per database. Update accounts through Administration after first start. Compose keeps PostgreSQL and the API on its internal network and binds the web port to loopback. For a hosted deployment, run the same services behind a TLS reverse proxy and use a persistent PostgreSQL/pgvector database, persistent backups, and managed secrets. Set the public HTTPS callback URI if enabling Drive.
 
+For a server deployment, use the [production Compose runbook](deploy/README.md). It covers HTTPS, separate database credentials, migrations, readiness, and backups.
+
 ### Stage II demonstration
 
 | Account | Role | Password |
@@ -55,6 +57,9 @@ flowchart LR
 - Local documents are private to their owner by default. Role grants extend access, and an explicit deny for any current role overrides grants and ownership. Admin is a management permission. Administrators can edit document ACLs through an opaque record even when they lack permission to see its title or contents.
 - PostgreSQL materializes the authorized chunk set before exact vector ranking. Search, document lists, citation reads, and chat history apply the same policy. Policy mutations take an exclusive transaction lock while reads take a shared lock, so a local revocation takes effect for subsequent requests when the update commits.
 - Chat history retains references to every chunk used as context. If any of those chunks becomes inaccessible, the API omits the entire turn. Audit events store IDs, decisions, source counts, and timing. Raw questions and answers are stored only in chat history.
+- Search the document library by title. Administrators can replace an uploaded file while keeping its access rules, or remove it permanently. Both actions purge saved answers based on superseded passages.
+- **My account** lets a user change their password and revokes all current sessions on success. Signing out revokes the current session. Browser sign-in uses an HttpOnly cookie and requires a same-origin client header for changes. API clients can still request bearer JWTs. Existing sessions from earlier releases require signing in again.
+- The **Save to history** checkbox controls whether a question and answer are stored in Grove. Users can clear their saved history. Questions are limited to 12 per minute per account.
 - With no `LLM_BASE_URL`, Grove uses local extractive answers. To use an OpenAI-compatible model, set its API base URL, `LLM_MODEL`, and `LLM_API_KEY` if required. The model sees the question and authorized passages and selects verbatim evidence. The server renders only excerpts it verifies against those passages, and builds citations from database metadata. The model has no tools. This validation checks provenance. Assess relevance and interpretation separately during evaluation.
 - Use an approved model endpoint for sensitive data. A separate embedding and generation server can run locally. `MIN_SIMILARITY` defaults to 0.32 in semantic mode and 0.20 in demo mode.
 
@@ -69,9 +74,12 @@ An administrator can index or refresh a Google Doc, PDF, or TXT file by supplyin
 | Endpoint | Action |
 | --- | --- |
 | `POST /api/auth/login`, `GET /api/auth/me` | Issue a JWT and inspect the signed-in account |
+| `POST /api/auth/logout`, `POST /api/auth/password` | Revoke the current session or change passwords and revoke all sessions |
 | `POST /api/documents/upload`, `GET /api/documents` | Index a document and list authorized sources |
+| `PUT /api/documents/{id}/file`, `DELETE /api/documents/{id}` | Replace or remove an upload using its current version |
 | `GET /api/documents/{document_id}/chunks/{chunk_id}` | Read a cited passage |
 | `POST /api/chat`, `GET /api/chat/history` | Ask a question and read authorized history |
+| `DELETE /api/chat/history` | Delete the signed-in user’s saved chat turns |
 | `GET/POST /api/admin/users`, `PATCH /api/admin/users/{id}` | Manage accounts and roles |
 | `POST /api/admin/permissions`, `PATCH /api/admin/documents/{id}/owner` | Edit access rules and ownership |
 | `GET /api/admin/audit-logs` | Review recent security and administrative events |

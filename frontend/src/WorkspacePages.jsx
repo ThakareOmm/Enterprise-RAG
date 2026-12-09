@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react'
-import { Cloud, FileText, FolderOpen, RefreshCw, Upload, UserPlus } from 'lucide-react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { Cloud, FileText, FolderOpen, RefreshCw, Search, Upload, UserPlus } from 'lucide-react'
 import { ErrorNote } from './shared'
 
 const roles = ['Admin', 'Developer', 'Employee', 'HR']
@@ -10,14 +10,24 @@ function PageHeading({ title, children }) {
 }
 
 function useData(api, path) {
-  const [data, setData] = useState(null)
-  const [error, setError] = useState('')
+  const [result, setResult] = useState({})
+  const request = useRef(null)
   const reload = useCallback(async () => {
-    setError('')
-    try { setData(await api(path)) } catch (failure) { setError(failure.message) }
+    request.current?.abort()
+    const next = new AbortController()
+    request.current = next
+    try {
+      const data = await api(path, { signal: next.signal })
+      if (!next.signal.aborted) setResult({ path, data })
+    } catch (failure) {
+      if (!next.signal.aborted) setResult({ path, error: failure.message })
+    }
   }, [api, path])
-  useEffect(() => { reload() }, [reload])
-  return { data, error, reload }
+  useEffect(() => {
+    reload()
+    return () => request.current?.abort()
+  }, [reload])
+  return { ...(result.path === path ? result : {}), reload }
 }
 
 function ActionForm({ children, run, onSuccess, className, reset = true }) {
@@ -97,7 +107,12 @@ function DriveConnection({ api, admin, refresh }) {
 }
 
 export function Library({ api, admin }) {
-  const { data, error, reload } = useData(api, '/documents')
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(0)
+  const pageSize = 15
+  const params = new URLSearchParams({ q: query, limit: pageSize + 1, offset: page * pageSize })
+  const { data, error, reload } = useData(api, '/documents?' + params)
+  const visible = data?.slice(0, pageSize)
   return <section className="workspace-page">
     <PageHeading title="Document library">Browse the sources available to your account.</PageHeading>
     <div className="panel-grid">
@@ -114,15 +129,30 @@ export function Library({ api, admin }) {
       <DriveConnection api={api} admin={admin} refresh={reload} />
     </div>
     <section className="panel">
-      <div className="panel-heading between"><div><h2>Available documents</h2><p>{data ? `${data.length} indexed source${data.length === 1 ? '' : 's'}` : 'Loading sources…'}</p></div>
+      <div className="panel-heading between"><div><h2>Available documents</h2><p>{!data && !error && 'Loading sources…'}</p></div>
         <button className="icon-button" onClick={reload} aria-label="Refresh documents" title="Refresh documents"><RefreshCw size={18} /></button>
       </div>
+      <form className="document-search" onSubmit={event => {
+        event.preventDefault()
+        setPage(0)
+        setQuery(new FormData(event.currentTarget).get('q').trim())
+      }}>
+        <label>Search by title<input name="q" type="search" placeholder="Document title" maxLength={100} /></label>
+        <button><Search size={16} /> Search</button>
+        {query && <button type="reset" onClick={() => { setQuery(''); setPage(0) }}>Clear</button>}
+      </form>
       <ErrorNote message={error} />
-      {data?.length === 0 && <div className="empty"><FolderOpen size={24} /> No documents are available to your account.</div>}
-      {!!data?.length && <ul className="documents">{data.map(doc => <li key={doc.id}>
-        <span className="file-icon"><FileText size={18} /></span><div><strong>{doc.title}</strong><small>{date(doc.created_at)}</small></div>
+      {visible?.length === 0 && <div className="empty"><FolderOpen size={24} /> No available documents match this page.</div>}
+      {!!visible?.length && <ul className="documents">{visible.map(doc => <li key={doc.id}>
+        <span className="file-icon"><FileText size={18} /></span><div><strong>{doc.title}</strong><small>Version {doc.version} · {date(doc.updated_at)}</small></div>
         <span className="label">{doc.source === 'drive' ? 'Google Drive' : doc.source === 'demo' ? 'Sample' : 'Upload'}</span>
       </li>)}</ul>}
+      {(page > 0 || data?.length > pageSize) && <nav className="actions pagination" aria-label="Document pages">
+        <button disabled={!page} onClick={() => setPage(value => value - 1)}>Previous</button>
+        <span>Page {page + 1}</span>
+        <button disabled={!data || data.length <= pageSize || (page + 1) * pageSize > 100000}
+          onClick={() => setPage(value => value + 1)}>Next</button>
+      </nav>}
     </section>
   </section>
 }
@@ -166,6 +196,22 @@ export function Administration({ api }) {
               {accounts.data?.map(user => <option key={user.id} value={user.id}>{user.email}</option>)}
             </select></label><button disabled={!accounts.data}>Transfer ownership</button>
           </ActionForm></div>
+          {doc.source === 'upload' && <div className="document-actions">
+            <ActionForm onSuccess={docs.reload} run={async values => {
+              values.set('version', String(doc.version))
+              const updated = await api(`/documents/${doc.id}/file`, { method: 'PUT', body: values })
+              return `Indexed version ${updated.version}. Existing access rules still apply.`
+            }}>
+              <label>Replace with a new PDF or TXT file<input name="file" type="file" accept=".pdf,.txt" required /></label>
+              <button>Replace file</button>
+            </ActionForm>
+            <ActionForm onSuccess={docs.reload} run={async () => {
+              await api(`/documents/${doc.id}?version=${doc.version}`, { method: 'DELETE' })
+            }}>
+              <label className="check"><input type="checkbox" required /> Permanently remove this document and answers based on it.</label>
+              <button className="danger">Remove document</button>
+            </ActionForm>
+          </div>}
         </details>)}</div>
       </section>
     </> : <>
@@ -237,6 +283,22 @@ export function Activity({ api }) {
         <tbody>{data.map(event => <tr key={event.id}><td>{event.event_type}</td><td>{event.user_id ?? '—'}</td>
           <td>{date(event.created_at)}</td><td><code>{Object.entries(event.detail).map(([key, value]) => `${key}=${value}`).join(' · ') || '—'}</code></td></tr>
         )}</tbody></table></div>}
+    </section>
+  </section>
+}
+
+export function Account({ api, user, onPasswordChanged }) {
+  return <section className="workspace-page">
+    <PageHeading title="My account">{user.email}</PageHeading>
+    <section className="panel account-panel">
+      <div className="panel-heading"><div><h2>Change password</h2><p>After changing your password, sign in again on each device.</p></div></div>
+      <ActionForm onSuccess={onPasswordChanged} run={async values => {
+        await api('/auth/password', { method: 'POST', body: Object.fromEntries(values) })
+      }}>
+        <label>Current password<input name="current_password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+        <label>New password<input name="new_password" type="password" autoComplete="new-password" required minLength={12} maxLength={256} /></label>
+        <button className="primary">Change password</button>
+      </ActionForm>
     </section>
   </section>
 }

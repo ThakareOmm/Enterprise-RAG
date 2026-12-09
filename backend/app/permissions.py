@@ -6,7 +6,7 @@ AUTHORIZED = """
     ), current_roles AS (
         SELECT ur.role FROM user_roles ur JOIN current_user_row u ON ur.user_id = u.id
     ), authorized AS MATERIALIZED (
-        SELECT d.id, d.title, d.source, d.created_at
+        SELECT d.id, d.title, d.source, d.created_at, d.updated_at, d.version
         FROM documents d CROSS JOIN current_user_row u
         WHERE (
             d.source = 'drive'

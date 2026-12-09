@@ -13,11 +13,13 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.types.json import Jsonb
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 
 from app.drive import cipher
+from app.db import initialize
 from app.embeddings import demo_vector
 from app.main import create_app
+from app.maintenance import prune
 from app.rag import NO_EVIDENCE, extract_evidence, validated_answer
 from app.retrieval import search
 from test_core import TEST_SETTINGS
@@ -57,7 +59,8 @@ def workspace(monkeypatch):
         evidence = [{"id": 999, "quote": CANARY}]
         for passage in question["passages"]:
             if CANARY in passage["text"]:
-                evidence.append({"id": passage["id"], "quote": passage["text"].split(". ", 1)[0] + "."})
+                sentence = passage["text"].split(". ", 1)[0].removesuffix(".") + "."
+                evidence.append({"id": passage["id"], "quote": sentence})
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({"evidence": evidence})}}]})
 
     try:
@@ -237,3 +240,147 @@ def test_evaluation_reports_recall_citations_and_unauthorized_retrieval(workspac
     }))
     assert hits >= 20 and expected_facts >= 17
     assert valid_citations == citations and leaks == 0
+
+
+def test_cookie_csrf_password_rotation_and_session_revocation(workspace):
+    client, _, _ = workspace
+    other_session = sign_in(client, "priya")
+    browser = {"X-Grove-Browser": "1"}
+    credentials = {"email": "priya@example.test", "password": TEST_SETTINGS.demo_password}
+    logged = client.post("/api/auth/login", headers=browser, json=credentials)
+    assert logged.status_code == 200
+    assert logged.json() == {"signed_in": True}
+    cookie = logged.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie
+    assert client.get("/api/auth/me").json()["email"] == credentials["email"]
+    assert client.delete("/api/chat/history").status_code == 403
+    assert client.post("/api/auth/logout", headers=browser).status_code == 204
+    assert client.get("/api/auth/me").status_code == 401
+    assert client.get("/api/auth/me", headers=other_session).status_code == 200
+    revoked = sign_in(client, "priya")
+    new_password = "corrected-sample-password"
+    assert client.post("/api/auth/password", headers=other_session, json={
+        "current_password": TEST_SETTINGS.demo_password, "new_password": new_password,
+    }).status_code == 204
+    assert client.get("/api/auth/me", headers=other_session).status_code == 401
+    assert client.get("/api/auth/me", headers=revoked).status_code == 401
+    assert client.post("/api/auth/login", json=credentials).status_code == 401
+    credentials["password"] = new_password
+    assert client.post("/api/auth/login", json=credentials, headers=browser).status_code == 200
+    user_id = client.get("/api/auth/me").json()["id"]
+    admin = sign_in(client, "amit", admin=True)
+    url = f"/api/admin/users/{user_id}"
+    assert client.patch(url, headers=admin, json={"roles": ["HR"], "active": False}).status_code == 200
+    assert client.patch(url, headers=admin, json={"roles": ["HR"], "active": True}).status_code == 200
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_document_lifecycle_replaces_chunks_and_purges_history(workspace):
+    client, app, _ = workspace
+    admin = sign_in(client, "amit", admin=True)
+    developer = sign_in(client, "rahul")
+    uploaded = client.post("/api/documents/upload", headers=admin, files={
+        "file": ("Winter cabin.txt", b"The winter cabin access phrase is CEDAR-27.", "text/plain"),
+    }).json()
+    doc_id = uploaded["id"]
+    assert client.post("/api/admin/permissions", headers=admin, json={
+        "document_id": doc_id, "role": "Developer", "can_read": True,
+    }).status_code == 200
+    assert client.get("/api/documents?q=salary", headers=developer).json() == []
+    assert len(client.get("/api/documents?limit=1", headers=developer).json()) == 1
+    first = client.post("/api/chat", headers=developer, json={"question": "What is the winter cabin access phrase?"})
+    assert first.status_code == 200
+    answer = first.json()
+    citation = next(source for source in answer["citations"] if source["document_id"] == doc_id)
+    source_url = f'/api/documents/{doc_id}/chunks/{citation["chunk_id"]}'
+    url = f"/api/documents/{doc_id}/file"
+    file = {"file": ("Winter cabin revised.txt", b"The winter cabin access phrase is SNOW-42.", "text/plain")}
+    assert client.put(url, headers=developer, data={"version": 1}, files=file).status_code == 403
+    assert client.put(url, headers=admin, data={"version": 1}, files={"file": ("empty.txt", b" ")}).status_code == 422
+    assert client.get(source_url, headers=developer).status_code == 200
+    updated = client.put(url, headers=admin, data={"version": 1}, files=file)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["version"] == 2
+    assert client.put(url, headers=admin, data={"version": 1}, files=file).status_code == 409
+    assert client.get(source_url, headers=developer).status_code == 404
+    assert client.get("/api/chat/history", headers=developer).json() == []
+    visible = client.get("/api/documents?q=cabin", headers=developer).json()
+    assert [doc["title"] for doc in visible] == ["Winter cabin revised.txt"]
+    with app.state.pool.connection() as conn:
+        assert not conn.execute("SELECT 1 FROM chat_history WHERE id = %s", (answer["id"],)).fetchone()
+        initialize(conn, app.state.settings)
+    assert client.delete(f"/api/documents/{doc_id}?version=1", headers=admin).status_code == 409
+    assert client.delete(f"/api/documents/{doc_id}?version=2", headers=admin).status_code == 204
+    assert client.get("/api/documents?q=cabin", headers=developer).json() == []
+
+
+def test_private_questions_history_deletion_quota_and_maintenance(workspace):
+    client, app, _ = workspace
+    hr = sign_in(client, "priya")
+    developer = sign_in(client, "rahul")
+    assert ask(client, hr)["id"]
+    assert ask(client, developer)["id"]
+    for _ in range(11):
+        private = client.post("/api/chat", headers=hr, json={"question": QUESTION, "save_history": False})
+        assert private.status_code == 200
+        assert private.json()["id"] is None
+    limited = client.post("/api/chat", headers=hr, json={"question": QUESTION})
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"] == "60"
+    assert len(client.get("/api/chat/history", headers=hr).json()) == 1
+    assert client.delete("/api/chat/history", headers=hr).status_code == 204
+    assert client.get("/api/chat/history", headers=hr).json() == []
+    assert len(client.get("/api/chat/history", headers=developer).json()) == 1
+    developer_id = client.get("/api/auth/me", headers=developer).json()["id"]
+    with app.state.pool.connection() as conn:
+        conn.execute("UPDATE auth_sessions SET expires_at = now() - interval '1 hour' WHERE user_id = %s",
+                     (developer_id,))
+        conn.execute("UPDATE chat_history SET created_at = now() - interval '90 days' WHERE user_id = %s",
+                     (developer_id,))
+        result = prune(conn, 30)
+        assert result["sessions_removed"] == 1 and result["history_removed"] == 1
+    assert client.get("/api/auth/me", headers=developer).status_code == 401
+    health = client.get("/api/health")
+    assert health.json() == {"status": "ready"}
+    assert health.headers.get("x-request-id")
+
+
+def test_readiness_reports_database_outage_without_affecting_liveness(workspace, monkeypatch):
+    client, app, _ = workspace
+
+    def offline(*args, **kwargs):
+        raise PoolTimeout("Internal database details")
+
+    monkeypatch.setattr(app.state.pool, "connection", offline)
+    readiness = client.get("/api/health")
+    assert readiness.status_code == 503
+    assert readiness.headers["cache-control"] == "no-store"
+    assert "Internal database details" not in readiness.text
+    assert client.get("/api/live").status_code == 200
+
+
+def test_migrations_upgrade_a_database_created_before_versioning():
+    dsn = os.getenv("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("Set TEST_DATABASE_URL for PostgreSQL/pgvector integration tests.")
+    schema = sql.Identifier(f"rag_upgrade_{uuid4().hex}")
+    with psycopg.connect(dsn, autocommit=True, row_factory=psycopg.rows.dict_row) as conn:
+        conn.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+        try:
+            conn.execute(sql.SQL("SET search_path TO {}, public").format(schema))
+            baseline = Path(__file__).resolve().parents[1] / "app" / "schema.sql"
+            conn.execute(baseline.read_text(encoding="utf-8"))
+            legacy = conn.execute(
+                "INSERT INTO documents (title) VALUES ('legacy.txt') RETURNING id, created_at",
+            ).fetchone()
+            with conn.transaction():
+                initialize(conn, TEST_SETTINGS)
+            with conn.transaction():
+                initialize(conn, TEST_SETTINGS)
+            upgraded = conn.execute(
+                "SELECT title, version, updated_at FROM documents WHERE id = %s", (legacy["id"],),
+            ).fetchone()
+            assert upgraded == {"title": "legacy.txt", "version": 1, "updated_at": legacy["created_at"]}
+        finally:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
