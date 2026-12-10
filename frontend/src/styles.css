@@ -102,6 +102,16 @@ small { color: var(--muted); }
 .citations { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 14px; }
 .citations button { font-size: 12px; padding: 6px 8px; overflow-wrap: anywhere; text-align: left; }
 .citations strong { color: var(--green); background: #ebf4e8; border-radius: 5px; padding: 1px 5px; }
+.matched-documents { display: grid; gap: 8px; margin-top: 16px; }
+.matched-documents h3, .document-overview h3 { font-size: 14px; margin: 0; }
+.matched-documents article { background: white; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.matched-documents article p { color: var(--muted); font-size: 14px; line-height: 1.5; margin: 6px 0; overflow-wrap: anywhere; }
+.match-heading { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
+.match-score { display: inline-block; border-radius: 5px; background: #edf5ea; color: var(--green); padding: 3px 6px; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.document-overview { margin-top: 16px; overflow-wrap: anywhere; }
+.document-overview ul { padding-left: 22px; line-height: 1.55; }
+.document-overview li + li { margin-top: 6px; }
+.document-download p { margin-top: 8px; font-size: 13px; }
 .working { color: var(--muted); display: flex; align-items: center; gap: 7px; }
 .history-card { align-self: end; background: white; border: 1px solid var(--border); margin-top: 8px; border-radius: 12px; padding: 13px; width: min(100%, 430px); max-height: 310px; overflow: auto; }
 .history-card h2 { margin-bottom: 8px; }
@@ -125,7 +135,7 @@ small { color: var(--muted); }
 .panel-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
 .drive-form, .owner-control { margin-top: 14px; }
 .documents { padding: 0; margin: 0; list-style: none; }
-.documents li { border-top: 1px solid #edf0eb; padding: 11px 0; display: flex; align-items: center; gap: 9px; min-width: 0; }
+.documents li { border-top: 1px solid #edf0eb; padding: 11px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 9px; min-width: 0; }
 .documents strong, .documents small { display: block; overflow-wrap: anywhere; }
 .documents small { margin-top: 3px; }
 .file-icon { background: #edf4ea; color: #426d49; border-radius: 8px; display: grid; place-items: center; width: 35px; height: 35px; flex: 0 0 35px; }

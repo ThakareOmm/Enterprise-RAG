@@ -5,7 +5,8 @@ import {
   Settings2, ShieldCheck, UserRound,
 } from 'lucide-react'
 import { makeApi } from './api'
-import { Assistant, SourceReader } from './Assistant'
+import { Assistant } from './Assistant'
+import { DocumentPreview } from './DocumentPreview'
 import { Library, Administration, Activity, Account } from './WorkspacePages'
 import { Brand, ErrorNote } from './shared'
 import './styles.css'
@@ -133,7 +134,7 @@ function App() {
       {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')}>Dismiss</button></div>}
       <ErrorNote message={loadError} />
       {currentPage === 'assistant' && <Assistant api={api} onSource={setSource} roles={user.roles} />}
-      {currentPage === 'library' && <Library api={api} admin={admin} />}
+      {currentPage === 'library' && <Library api={api} admin={admin} onPreview={setSource} />}
       {currentPage === 'admin' && <Administration api={api} />}
       {currentPage === 'activity' && <Activity api={api} />}
       {currentPage === 'account' && <Account api={api} user={user} onPasswordChanged={() => {
@@ -141,7 +142,8 @@ function App() {
         setNotice('Password updated. Sign in again with your new password.')
       }} />}
     </main>
-    {source && <SourceReader api={api} source={source} onClose={() => setSource(null)} />}
+    {source && <DocumentPreview key={`${source.document_id}-${source.chunk_id ?? 'preview'}`} api={api}
+      source={source} onClose={() => setSource(null)} />}
   </div>
 }
 

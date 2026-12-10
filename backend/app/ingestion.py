@@ -68,17 +68,20 @@ def chunk_pages(pages):
 
 
 def prepare_document(mode, data, filename):
-    chunks = chunk_pages(extract(data, filename))
+    return prepare_chunks(mode, chunk_pages(extract(data, filename)))
+
+
+def prepare_chunks(mode, chunks):
     vectors = embed(mode, [content for _, content in chunks])
     return [(page, content, pg_vector(vector)) for (page, content), vector in zip(chunks, vectors, strict=True)]
 
 
-def save_chunks(conn, document_id, rows):
+def save_chunks(conn, document_id, rows, *, start_index=0):
     pages, contents, vectors = zip(*rows, strict=True)
     conn.execute(
         """INSERT INTO document_chunks (document_id, chunk_index, page, content, embedding)
-           SELECT %s, chunk_number - 1, page, content, embedding::vector
+           SELECT %s, chunk_number - 1 + %s, page, content, embedding::vector
            FROM unnest(%s::integer[], %s::text[], %s::text[])
            WITH ORDINALITY AS chunk(page, content, embedding, chunk_number)""",
-        (document_id, list(pages), list(contents), list(vectors)),
+        (document_id, start_index, list(pages), list(contents), list(vectors)),
     )

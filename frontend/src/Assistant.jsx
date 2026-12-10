@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUp, BookOpen, Clock3, Database, FileText, History, ShieldCheck, Sparkles, X } from 'lucide-react'
+import { ArrowRight, ArrowUp, BookOpen, Clock3, Database, FileText, History, ShieldCheck, Sparkles } from 'lucide-react'
 import { ErrorNote } from './shared'
+import { MatchScore } from './DocumentPreview'
 
 const leavePrompt = ['Check workplace guidance', 'How many days of annual leave do employees receive?', BookOpen]
 const rolePrompts = {
@@ -120,8 +121,19 @@ export function Assistant({ api, onSource, roles }) {
         <div className="reply"><span className="reply-icon"><Sparkles size={17} /></span><div className="reply-content">
           <h2>Grove {turn.id === null && <small>· Unsaved</small>}</h2><div className="answer">{turn.answer}</div>
           {!!turn.citations.length && <div className="citations" aria-label="Sources">{turn.citations.map((source, index) =>
-            <button key={index} onClick={() => onSource(source)}><strong>{index + 1}</strong><FileText size={15} />{source.title}{source.page && ` · p. ${source.page}`}</button>
+            <button key={index} onClick={() => {
+              const match = turn.documents?.find(document => document.document_id === source.document_id)
+              onSource({ ...match, ...source })
+            }}><strong>{index + 1}</strong><FileText size={15} />{source.title}{source.page && ` · p. ${source.page}`}</button>
           )}</div>}
+          {!!turn.documents?.length && <section className="matched-documents" aria-label="Retrieved documents">
+            <h3>Retrieved documents</h3>
+            {turn.documents.map(match => <article key={match.document_id}>
+              <div className="match-heading"><strong>{match.title}</strong><MatchScore match={match} /></div>
+              <p>{match.summary}</p>
+              <button className="subtle" onClick={() => onSource(match)}>Preview &amp; download <ArrowRight size={14} /></button>
+            </article>)}
+          </section>}
         </div></div>
       </div>)}
       {loading && <p className="working" role="status"><Sparkles size={17} /> Searching your documents…</p>}
@@ -142,30 +154,4 @@ export function Assistant({ api, onSource, roles }) {
       </div>
     </div>
   </section>
-}
-
-export function SourceReader({ api, source, onClose }) {
-  const [state, setState] = useState({ source: null, result: null, error: '' })
-  const dialog = useRef(null)
-  useEffect(() => {
-    dialog.current?.showModal()
-  }, [])
-  useEffect(() => {
-    let active = true
-    api(`/documents/${source.document_id}/chunks/${source.chunk_id}`).then(result => {
-      if (active) setState({ source, result, error: '' })
-    }).catch(error => {
-      if (active) setState({ source, result: null, error: error.message })
-    })
-    return () => { active = false }
-  }, [api, source])
-  const current = state.source === source
-  return <dialog ref={dialog} className="source-reader" onCancel={onClose} aria-labelledby="source-heading">
-    <header><div><p>Source passage</p><h2 id="source-heading">{current ? state.result?.title || 'Document' : 'Document'}</h2></div>
-      <button autoFocus className="icon-button" aria-label="Close source" onClick={onClose}><X size={19} /></button></header>
-    {!current && <p role="status">Checking source access…</p>}
-    {current && <ErrorNote message={state.error} />}
-    {current && state.result && <><p className="muted">{state.result.page ? `Page ${state.result.page}` : 'Indexed text'} </p>
-      <blockquote>{source.quote}</blockquote><p className="passage">{state.result.content}</p></>}
-  </dialog>
 }

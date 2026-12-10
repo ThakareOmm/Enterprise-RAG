@@ -8,7 +8,7 @@ from ..db import audit
 from ..dependencies import actor, database, identity, scope
 from ..embeddings import embed, words
 from ..permissions import AUTHORIZED
-from ..rag import answer
+from ..rag import answer, document_matches
 from ..retrieval import search, search_keyword
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
@@ -65,6 +65,7 @@ def chat(body: Question, request: Request, session=Depends(identity), conn=Depen
             rows = []
             result, outcome = answer(settings, question, rows, request.app.state.http)
     context_ids = list(dict.fromkeys(row["document_id"] for row in rows))
+    result["documents"] = document_matches(question, rows, "keyword" if vector is None else "vector")
     history = {"id": None, "created_at": None}
     if body.save_history:
         history = conn.execute(

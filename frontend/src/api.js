@@ -1,14 +1,16 @@
 export function makeApi(onExpired) {
   return async function api(path, options = {}) {
-    const headers = new Headers(options.headers)
+    const { responseType, ...request } = options
+    const headers = new Headers(request.headers)
     headers.set('X-Grove-Browser', '1')
-    const settings = { ...options, headers, credentials: 'same-origin' }
-    if (options.body && !(options.body instanceof FormData)) {
+    const settings = { ...request, headers, credentials: 'same-origin' }
+    if (request.body && !(request.body instanceof FormData)) {
       headers.set('Content-Type', 'application/json')
-      settings.body = JSON.stringify(options.body)
+      settings.body = JSON.stringify(request.body)
     }
     const response = await fetch('/api' + path, settings)
     if (response.status === 204) return
+    if (response.ok && responseType === 'blob') return response.blob()
     const data = await response.json().catch(() => ({}))
     if (response.status === 401 && path !== '/auth/login') onExpired()
     if (!response.ok) {

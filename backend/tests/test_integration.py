@@ -352,6 +352,87 @@ def test_document_lifecycle_replaces_chunks_and_purges_history(workspace):
     assert client.get("/api/documents?q=cabin", headers=developer).json() == []
 
 
+def test_preview_and_download_require_current_grants_and_version(workspace):
+    client, app, _ = workspace
+    admin = sign_in(client, "amit", admin=True)
+    developer = sign_in(client, "rahul")
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((40, 40), "The telemetry archive is named Meridian.")
+        original = pdf.tobytes()
+    upload = client.post("/api/documents/upload", headers=admin, files={
+        "file": ("Telemetry archive.pdf", original, "application/pdf"),
+    })
+    assert upload.status_code == 201, upload.text
+    doc_id = upload.json()["id"]
+    location = f"/api/documents/{doc_id}"
+    preview_url = f"{location}/preview?version=1"
+    download_url = f"{location}/download?version=1"
+    assert client.get(preview_url, headers=developer).status_code == 404
+    assert client.get(download_url, headers=developer).status_code == 404
+
+    grant = {"document_id": doc_id, "role": "Developer", "can_read": True}
+    assert client.post("/api/admin/permissions", headers=admin, json=grant).status_code == 200
+    preview = client.get(preview_url, headers=developer).json()
+    assert preview["summary"] == ["The telemetry archive is named Meridian."]
+    assert preview["filename"] == "Telemetry archive.pdf"
+    download = client.get(download_url, headers=developer)
+    assert download.status_code == 200 and download.content == original
+    assert download.headers["content-type"] == "application/pdf"
+    assert "Telemetry%20archive.pdf" in download.headers["content-disposition"]
+
+    result = client.post("/api/chat", headers=developer, json={
+        "question": "What is the telemetry archive named?", "save_history": False,
+    }).json()
+    document = next(match for match in result["documents"] if match["document_id"] == doc_id)
+    assert document["score_kind"] == "vector" and 0 < document["score"] <= 1
+    assert "Meridian" in document["summary"]
+    scores = [match["score"] for match in result["documents"]]
+    assert scores == sorted(scores, reverse=True)
+
+    assert client.post("/api/admin/permissions", headers=admin, json=grant | {"can_read": False}).status_code == 200
+    assert client.get(download_url, headers=developer).status_code == 404
+    assert client.get(preview_url, headers=developer).status_code == 404
+    assert client.post("/api/admin/permissions", headers=admin, json=grant).status_code == 200
+    with app.state.pool.connection() as conn:
+        conn.execute("UPDATE documents SET original_file = NULL WHERE id = %s", (doc_id,))
+    legacy = client.get(preview_url, headers=developer).json()
+    assert legacy["has_original"] is False and legacy["filename"] == "Telemetry archive-indexed.txt"
+    assert client.get(download_url, headers=developer).text == "Page 1\nThe telemetry archive is named Meridian.\n"
+    assert client.put(
+        f"{location}/file", headers=admin, data={"version": 1},
+        files={"file": ("Telemetry updated.txt", b"The telemetry archive is now named Atlas.", "text/plain")},
+    ).status_code == 200
+    assert client.get(download_url, headers=developer).status_code == 409
+    assert "named Atlas" in client.get(f"{location}/download?version=2", headers=developer).text
+
+
+def test_demo_upgrade_keeps_permissions_and_adds_downloadable_sections(workspace):
+    client, app, _ = workspace
+    developer = sign_in(client, "rahul")
+    admin = sign_in(client, "amit", admin=True)
+    doc = client.get("/api/documents?q=deployment", headers=developer).json()[0]
+    with app.state.pool.connection() as conn:
+        conn.execute("UPDATE settings SET value = 'yes' WHERE key = 'demo_seeded'")
+        conn.execute("UPDATE documents SET original_file = NULL WHERE id = %s", (doc["id"],))
+        conn.execute("DELETE FROM document_chunks WHERE document_id = %s AND chunk_index > 0", (doc["id"],))
+        original = conn.execute(
+            "SELECT id FROM document_chunks WHERE document_id = %s AND chunk_index = 0", (doc["id"],),
+        ).fetchone()["id"]
+    assert client.post("/api/admin/permissions", headers=admin, json={
+        "document_id": doc["id"], "role": "Developer", "can_read": False,
+    }).status_code == 200
+    with app.state.pool.connection() as conn:
+        initialize(conn, app.state.settings)
+    url = f'/api/documents/{doc["id"]}'
+    assert client.get(f"{url}/preview", headers=developer).status_code == 404
+    assert client.get(f"{url}/chunks/{original}", headers=admin).status_code == 200
+    preview = client.get(f"{url}/preview", headers=admin).json()
+    assert preview["version"] == doc["version"] + 1 and len(preview["summary"]) == 4
+    download = client.get(f"{url}/download?version={preview['version']}", headers=admin)
+    assert len(download.text.split()) > 150
+    assert "Recovery procedures" in download.text
+
+
 def test_private_questions_history_deletion_quota_and_maintenance(workspace):
     client, app, _ = workspace
     hr = sign_in(client, "priya")

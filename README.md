@@ -53,7 +53,7 @@ GitHub Actions can also [deploy after each verified push to `develop`](deploy/RE
 4. Upload a PDF as Amit, grant Developer access in Administration, and ask about the uploaded content as Rahul.
 5. Open **Audit activity** to review the upload, permission changes, chat outcomes, and denied access attempts.
 
-All sample salaries and policies are synthetic. PDF ingestion preserves page numbers when the PDF contains selectable text. Scanned PDFs require OCR before upload.
+All sample salaries and policies are synthetic. The 12 demo documents include expanded sections, and existing demo workspaces receive them on startup while keeping document permissions and user accounts. PDF ingestion preserves page numbers when the PDF contains selectable text. Scanned PDFs require OCR before upload.
 
 ## Authorization and answer generation
 
@@ -74,6 +74,7 @@ flowchart LR
 - PostgreSQL materializes the authorized chunk set before exact vector ranking or single-keyword search. Search, document lists, citation reads, and chat history apply the same policy. Policy mutations take an exclusive transaction lock while reads take a shared lock, so a local revocation takes effect for subsequent requests when the update commits.
 - Chat history retains references to every chunk used as context. If any of those chunks becomes inaccessible, the API omits the entire turn. Audit events store IDs, decisions, source counts, and timing. Raw questions and answers are stored only in chat history.
 - Search the document library by title. Administrators can replace an uploaded file while keeping its access rules, or remove it permanently. Both actions purge saved answers based on superseded passages.
+- Chat shows retrieved documents ordered by their best matching passage, with a short summary and its score. Vector queries show cosine similarity and single-word queries show PostgreSQL keyword relevance on its own scale. From chat or the library, open a document summary before downloading. Grove checks access and the document version again when downloading. New uploads and Drive syncs retain downloadable file bytes. Older files whose originals were never saved can be downloaded as indexed text.
 - **My account** lets a user change their password and revokes all current sessions on success. Signing out revokes the current session. Browser sign-in uses an HttpOnly cookie and requires a same-origin client header for changes. API clients can still request bearer JWTs. Existing sessions from earlier releases require signing in again.
 - The **Save to history** checkbox controls whether a question and answer are stored in Grove. Users can clear their saved history. Questions are limited to 12 per minute per account.
 - With no `LLM_BASE_URL`, Grove uses local extractive answers. To use an OpenAI-compatible model, set its API base URL, `LLM_MODEL`, and `LLM_API_KEY` if required. The model sees the question and authorized passages and selects verbatim evidence. The server renders only excerpts it verifies against those passages, and builds citations from database metadata. The model has no tools. This validation checks provenance. Assess relevance and interpretation separately during evaluation.
@@ -94,6 +95,7 @@ An administrator can index or refresh a Google Doc, PDF, or TXT file by supplyin
 | `POST /api/documents/upload`, `GET /api/documents` | Index a document and list authorized sources |
 | `PUT /api/documents/{id}/file`, `DELETE /api/documents/{id}` | Replace or remove an upload using its current version |
 | `GET /api/documents/{document_id}/chunks/{chunk_id}` | Read a cited passage |
+| `GET /api/documents/{id}/preview`, `GET /api/documents/{id}/download?version=…` | Read a summary and download the authorized document version |
 | `POST /api/chat`, `GET /api/chat/history` | Ask a question and read authorized history |
 | `DELETE /api/chat/history` | Delete the signed-in user’s saved chat turns |
 | `GET/POST /api/admin/users`, `PATCH /api/admin/users/{id}` | Manage accounts and roles |

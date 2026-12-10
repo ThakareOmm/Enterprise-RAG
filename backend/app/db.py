@@ -3,7 +3,7 @@ from pathlib import Path
 from psycopg.types.json import Jsonb
 
 from .embeddings import MODEL, MODEL_REVISION
-from .ingestion import prepare_document, save_chunks
+from .ingestion import chunk_pages, prepare_chunks, save_chunks
 from .security import PASSWORDS
 
 POLICY_LOCK = 4710581
@@ -66,24 +66,42 @@ def remove_document_history(conn, document_id):
 
 
 def seed_demo(conn, settings, admin_id):
-    from .sample_data import ACCOUNTS, DOCUMENTS
+    from .sample_data import ACCOUNTS, DEMO_DATA_VERSION, DETAILS, DOCUMENTS
 
     for email, role in ACCOUNTS.items():
         if not conn.execute("SELECT 1 FROM users WHERE email = %s", (email,)).fetchone():
             create_user(conn, email, settings.demo_password, ["Employee", role])
     for key, title, roles, content in DOCUMENTS:
-        if conn.execute("SELECT 1 FROM documents WHERE source = 'demo' AND external_id = %s", (key,)).fetchone():
+        sections = [content, *DETAILS[key]]
+        original = ("\n\n".join([title.removesuffix(".txt"), *sections]) + "\n").encode()
+        rows = prepare_chunks(settings.embedding_mode, chunk_pages([(None, text) for text in sections]))
+        old = conn.execute(
+            "SELECT id FROM documents WHERE source = 'demo' AND external_id = %s", (key,),
+        ).fetchone()
+        if old:
+            existing = conn.execute(
+                "SELECT count(*) AS total FROM document_chunks WHERE document_id = %s", (old["id"],),
+            ).fetchone()["total"]
+            conn.execute(
+                """UPDATE documents SET original_file = %s, version = version + 1, updated_at = now()
+                   WHERE id = %s""", (original, old["id"]),
+            )
+            if existing < len(rows):
+                save_chunks(conn, old["id"], rows[existing:], start_index=existing)
             continue
-        rows = prepare_document(settings.embedding_mode, content.encode(), title)
         doc = conn.execute(
-            """INSERT INTO documents (title, owner_id, source, external_id)
-               VALUES (%s, %s, 'demo', %s) RETURNING id""", (title, admin_id, key),
+            """INSERT INTO documents (title, owner_id, source, external_id, original_file)
+               VALUES (%s, %s, 'demo', %s, %s) RETURNING id""", (title, admin_id, key, original),
         ).fetchone()
         conn.execute(
             "INSERT INTO document_permissions SELECT %s, unnest(%s::text[]), true",
             (doc["id"], roles),
         )
         save_chunks(conn, doc["id"], rows)
+    conn.execute(
+        """INSERT INTO settings VALUES ('demo_seeded', %s)
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value""", (DEMO_DATA_VERSION,),
+    )
 
 
 def embedding_id(settings):
@@ -118,6 +136,9 @@ def initialize(conn, settings):
         admin_id = create_user(conn, settings.bootstrap_email, settings.bootstrap_password, ["Admin"])
         conn.execute("INSERT INTO settings VALUES ('bootstrap_admin', %s)", (str(admin_id),))
     verify_database(conn, settings)
-    if settings.demo_password and not conn.execute("SELECT 1 FROM settings WHERE key = 'demo_seeded'").fetchone():
-        seed_demo(conn, settings, admin_id)
-        conn.execute("INSERT INTO settings VALUES ('demo_seeded', 'yes')")
+    if settings.demo_password:
+        from .sample_data import DEMO_DATA_VERSION
+
+        seeded = conn.execute("SELECT value FROM settings WHERE key = 'demo_seeded'").fetchone()
+        if not seeded or seeded["value"] != DEMO_DATA_VERSION:
+            seed_demo(conn, settings, admin_id)

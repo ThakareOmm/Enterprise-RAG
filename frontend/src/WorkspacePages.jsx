@@ -106,7 +106,7 @@ function DriveConnection({ api, admin, refresh }) {
   </section>
 }
 
-export function Library({ api, admin }) {
+export function Library({ api, admin, onPreview }) {
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const pageSize = 15
@@ -146,6 +146,9 @@ export function Library({ api, admin }) {
       {!!visible?.length && <ul className="documents">{visible.map(doc => <li key={doc.id}>
         <span className="file-icon"><FileText size={18} /></span><div><strong>{doc.title}</strong><small>Version {doc.version} · {date(doc.updated_at)}</small></div>
         <span className="label">{doc.source === 'drive' ? 'Google Drive' : doc.source === 'demo' ? 'Sample' : 'Upload'}</span>
+        <button className="subtle" onClick={() => onPreview({ document_id: doc.id, version: doc.version })}>
+          Preview <span className="sr-only">{doc.title}</span>
+        </button>
       </li>)}</ul>}
       {(page > 0 || data?.length > pageSize) && <nav className="actions pagination" aria-label="Document pages">
         <button disabled={!page} onClick={() => setPage(value => value - 1)}>Previous</button>

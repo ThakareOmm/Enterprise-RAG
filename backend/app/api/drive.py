@@ -137,17 +137,26 @@ def sync(body: FileSelection, request: Request, session=Depends(identity), conn=
             raise HTTPException(409, "The Drive account or file changed during sync. Try again.")
     except (httpx.HTTPError, InvalidToken, KeyError, ValueError, TypeError):
         raise HTTPException(502, "Drive could not read the file with your current account.") from None
+    original = bytes(data)
     doc = conn.execute(
-        """INSERT INTO documents (source, external_id, title, source_version) VALUES ('drive', %s, %s, %s)
+        """INSERT INTO documents (source, external_id, title, source_version, original_file)
+           VALUES ('drive', %s, %s, %s, %s)
            ON CONFLICT (source, external_id) DO UPDATE SET title = excluded.title,
-                   source_version = excluded.source_version, version = documents.version + 1, updated_at = now()
+                   original_file = excluded.original_file, source_version = excluded.source_version,
+                   version = documents.version + 1, updated_at = now()
            WHERE documents.source_version IS DISTINCT FROM excluded.source_version
            RETURNING id""",
-        (body.file_id, title, str(file["version"])),
+        (body.file_id, title, str(file["version"]), original),
     ).fetchone()
     if doc:
         remove_document_history(conn, doc["id"])
         conn.execute("DELETE FROM document_chunks WHERE document_id = %s", (doc["id"],))
         save_chunks(conn, doc["id"], rows)
         audit(conn, "drive.synced", user_id, chunks=len(rows))
+    else:
+        conn.execute(
+            """UPDATE documents SET original_file = %s, version = version + 1, updated_at = now()
+               WHERE source = 'drive' AND external_id = %s AND source_version = %s AND original_file IS NULL""",
+            (original, body.file_id, str(file["version"])),
+        )
     return {"updated": bool(doc), "title": title}

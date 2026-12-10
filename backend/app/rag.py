@@ -33,6 +33,48 @@ def passage_sentences(content):
     return [sentence for sentence in SENTENCES.split(content) if 8 <= len(sentence) <= 800]
 
 
+def preview_text(text):
+    text = " ".join(text.split())
+    if len(text) <= 280:
+        return text
+    return text[:277].rsplit(" ", 1)[0] + "…"
+
+
+def document_matches(question, rows, score_kind):
+    topics = set(words(question))
+    matches = {}
+    for row in rows:
+        document_id = str(row["document_id"])
+        if document_id in matches:
+            continue
+        sentences = passage_sentences(row["content"])
+        sentences.sort(key=lambda sentence: -len(topics.intersection(words(sentence))))
+        summary = preview_text(" ".join(sentences[:2]) or row["content"])
+        matches[document_id] = {
+            "document_id": document_id, "title": row["title"], "version": row["version"],
+            "summary": summary, "score": round(float(row["similarity"]), 4), "score_kind": score_kind,
+        }
+    return list(matches.values())
+
+
+def document_overview(chunks):
+    excerpts = []
+    seen = set()
+    for chunk in chunks:
+        sentences = passage_sentences(chunk["content"]) or [chunk["content"]]
+        for sentence in sentences:
+            excerpt = preview_text(sentence)
+            if excerpt and excerpt not in seen:
+                seen.add(excerpt)
+                excerpts.append(excerpt)
+                break
+        if len(excerpts) >= 4:
+            break
+    if len(chunks) == 1:
+        return [preview_text(" ".join(passage_sentences(chunks[0]["content"])[:3]) or chunks[0]["content"])]
+    return excerpts
+
+
 def extract_evidence(question, rows):
     question_words = set(words(question))
     minimum_matches = max(1, min(2, len(question_words)))

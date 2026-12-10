@@ -2,14 +2,14 @@ from .embeddings import pg_vector
 from .permissions import AUTHORIZED
 
 SEARCH = AUTHORIZED + """, candidates AS MATERIALIZED (
-    SELECT c.id, c.document_id, c.page, c.content, c.embedding, a.title, a.source
+    SELECT c.id, c.document_id, c.page, c.content, c.embedding, a.title, a.source, a.version
     FROM authorized a JOIN document_chunks c ON c.document_id = a.id
 ), ranked AS (
-    SELECT id, document_id, page, content, title, source,
+    SELECT id, document_id, page, content, title, source, version,
            embedding <=> %(embedding)s::vector AS distance
     FROM candidates
 )
-SELECT id, document_id, page, content, title, source, 1 - distance AS similarity
+SELECT id, document_id, page, content, title, source, version, 1 - distance AS similarity
 FROM ranked
 WHERE distance <= 1 - %(minimum)s
 ORDER BY distance, id
@@ -17,13 +17,13 @@ LIMIT %(top_k)s
 """
 
 KEYWORD_SEARCH = AUTHORIZED + """, candidates AS MATERIALIZED (
-    SELECT c.id, c.document_id, c.page, c.content, a.title, a.source,
+    SELECT c.id, c.document_id, c.page, c.content, a.title, a.source, a.version,
            to_tsvector('simple', c.content) AS terms
     FROM authorized a JOIN document_chunks c ON c.document_id = a.id
 ), keyword AS (
     SELECT plainto_tsquery('simple', %(keyword)s) AS query
 )
-SELECT id, document_id, page, content, title, source, ts_rank(terms, query) AS similarity
+SELECT id, document_id, page, content, title, source, version, ts_rank(terms, query) AS similarity
 FROM candidates CROSS JOIN keyword
 WHERE terms @@ query
 ORDER BY similarity DESC, id
