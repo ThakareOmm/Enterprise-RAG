@@ -52,6 +52,22 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  windows-launcher:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: fresh checkout
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File .\run-local.ps1 -Check
+        working-directory: fresh checkout
+
   deployment-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -111,7 +127,7 @@ jobs:
 
   deploy:
     name: Deploy website
-    needs: [backend, frontend, deployment-smoke]
+    needs: [backend, frontend, windows-launcher, deployment-smoke]
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && vars.DEPLOY_URL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30

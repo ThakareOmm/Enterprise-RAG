@@ -10,7 +10,8 @@ $toolsDir = Join-Path $root '.local-tools'
 $runtime = Join-Path $toolsDir 'local-run'
 $node = Join-Path $toolsDir 'node.exe'
 $python = Join-Path $toolsDir 'python/python.exe'
-$databaseScript = '.local-tools/pg/node_modules/@electric-sql/pglite-socket/dist/scripts/server.js'
+$databaseProgram = 'node_modules/@electric-sql/pglite-socket/dist/scripts/server.js'
+$databaseScript = ".local-tools/pg/$databaseProgram"
 $viteScript = 'node_modules/vite/bin/vite.js'
 $frontendUrl = 'http://127.0.0.1:5173'
 $apiUrl = 'http://127.0.0.1:8000'
@@ -63,6 +64,37 @@ function New-LocalSecret {
         return [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
     } finally {
         $generator.Dispose()
+    }
+}
+
+function Find-BasePython {
+    $candidates = @(
+        @{ Name = 'py.exe'; Arguments = @('-3.12') },
+        @{ Name = 'python.exe'; Arguments = @() },
+        @{ Name = 'py.exe'; Arguments = @('-3') }
+    )
+    foreach ($candidate in $candidates) {
+        $command = Get-Command $candidate.Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (!$command) { continue }
+        $arguments = $candidate.Arguments
+        try {
+            $path = & $command.Source @arguments -c 'import sys; assert sys.version_info >= (3, 10); print(sys.executable)' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $path -and (Test-Path -LiteralPath $path -PathType Leaf)) { return $path }
+        } catch {
+            # A missing Python version or a Windows Store alias can reject the probe.
+        }
+    }
+    throw 'Install Python 3.12 (winget install -e --id Python.Python.3.12), open a new PowerShell window, and run this launcher again.'
+}
+
+function Invoke-LocalSetup($Command, [string[]]$Arguments, $Directory, $Description) {
+    Write-Host "$Description..."
+    Push-Location -LiteralPath $Directory
+    try {
+        & $Command @Arguments
+        if ($LASTEXITCODE -ne 0) { throw "$Description failed (exit code $LASTEXITCODE). See the output above." }
+    } finally {
+        Pop-Location
     }
 }
 
@@ -135,14 +167,62 @@ if (!$lock) {
 
 $services = @()
 try {
-    foreach ($required in @($node, $python, (Join-Path $root $databaseScript), (Join-Path $frontend $viteScript))) {
-        if (!(Test-Path -LiteralPath $required -PathType Leaf)) {
-            throw "Missing $required. This launcher uses the Windows portable tools. For another checkout, use Docker Compose as described in README.md."
-        }
-    }
     foreach ($port in @($dbPort, 8000, 5173)) {
         if (Test-LoopbackPort $port) {
             throw "Port $port is already in use. Stop the existing service before running Grove."
+        }
+    }
+
+    if (!(Test-Path -LiteralPath $node -PathType Leaf)) {
+        $node = (Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    }
+    if (!$node -or [int](& $node -p "process.versions.node.split('.')[0]") -lt 22) {
+        throw 'Install Node.js LTS (winget install -e --id OpenJS.NodeJS.LTS), open a new PowerShell window, and run this launcher again.'
+    }
+    $setupPython = !(Test-Path -LiteralPath $python -PathType Leaf)
+    if ($setupPython) {
+        $venv = Join-Path $toolsDir 'venv'
+        $python = Join-Path $venv 'Scripts/python.exe'
+        if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
+            $basePython = Find-BasePython
+            Invoke-LocalSetup $basePython @('-m', 'venv', $venv) $root 'Creating the local Python environment'
+        }
+    }
+
+    if (!(Test-Path -LiteralPath (Join-Path $root $databaseScript) -PathType Leaf)) {
+        $databaseScript = "tools/local-db/$databaseProgram"
+    }
+    foreach ($install in @(
+        @{ Directory = (Join-Path $root 'tools/local-db'); Entry = (Join-Path $root $databaseScript); Label = 'Installing the local database' },
+        @{ Directory = $frontend; Entry = (Join-Path $frontend $viteScript); Label = 'Installing frontend dependencies' }
+    )) {
+        $stamp = Join-Path $install.Directory 'node_modules/.grove-lock.sha256'
+        $hash = (Get-FileHash -LiteralPath (Join-Path $install.Directory 'package-lock.json')).Hash
+        $stamped = Test-Path -LiteralPath $stamp -PathType Leaf
+        if ((Test-Path -LiteralPath $install.Entry -PathType Leaf) -and
+            (!$stamped -or (Get-Content -LiteralPath $stamp -Raw).Trim() -eq $hash)) { continue }
+
+        $npm = (Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+        $npmArguments = @('ci', '--no-audit', '--no-fund')
+        if (!$npm) {
+            $portableNpm = Join-Path $toolsDir 'package/bin/npm-cli.js'
+            if (!(Test-Path -LiteralPath $portableNpm -PathType Leaf)) {
+                throw 'npm is missing. Install Node.js LTS with npm and open a new PowerShell window.'
+            }
+            $npm = $node
+            $npmArguments = @($portableNpm) + $npmArguments
+        }
+        Invoke-LocalSetup $npm $npmArguments $install.Directory $install.Label
+        Set-Content -LiteralPath $stamp -Value $hash -Encoding ascii
+    }
+
+    if ($setupPython) {
+        $requirements = Join-Path $backend 'requirements.txt'
+        $stamp = Join-Path $venv '.grove-requirements.sha256'
+        $hash = (Get-FileHash -LiteralPath $requirements).Hash
+        if (!(Test-Path -LiteralPath $stamp -PathType Leaf) -or (Get-Content -LiteralPath $stamp -Raw).Trim() -ne $hash) {
+            Invoke-LocalSetup $python @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', $requirements) $backend 'Installing backend dependencies'
+            Set-Content -LiteralPath $stamp -Value $hash -Encoding ascii
         }
     }
 
