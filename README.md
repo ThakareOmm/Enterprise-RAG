@@ -82,7 +82,25 @@ flowchart LR
 
 ## Optional Google Drive connector
 
-Create a Google OAuth web client, enable the Drive API, configure the consent screen and register `GOOGLE_REDIRECT_URI` as an authorized redirect URI. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` and restart. The callback for local Compose is `http://localhost:8080/api/drive/callback`. Accounts connecting to Google must use the verified Google email matching their Grove account. [Google Drive API documentation](https://developers.google.com/workspace/drive/api/reference/rest/v3)
+1. In Google Cloud, enable the **Google Drive API**. In **Google Auth Platform**, configure the consent screen and add the Drive read-only scope `https://www.googleapis.com/auth/drive.readonly`. For an external app in testing, add each Google account under **Audience → Test users**. [Google consent screen setup](https://developers.google.com/workspace/guides/configure-oauth-consent)
+2. Under **Clients**, create a **Web application** OAuth client. Add the redirect URI that matches how you run Grove. [Google OAuth web server setup](https://developers.google.com/identity/protocols/oauth2/web-server)
+
+   | Run mode | Authorized redirect URI |
+   | --- | --- |
+   | Windows launcher | `http://127.0.0.1:5173/api/drive/callback` |
+   | Local Docker Compose | `http://localhost:8080/api/drive/callback` |
+   | Hosted deployment | Your public HTTPS origin followed by `/api/drive/callback` |
+
+3. For Windows, stop an existing launcher, then start Grove with `-GoogleDrive` and enter the client ID and secret at the prompts. Open Grove at `http://127.0.0.1:5173` so the login cookie is sent on the callback.
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\run-local.ps1 -Stop
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\run-local.ps1 -GoogleDrive
+   ```
+
+   For Compose, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` in your local `.env`, then recreate the API container. Open Grove using the same browser origin as the registered redirect.
+
+4. Sign in to Grove as an administrator and create a Grove account using your actual Google email. Give that account the **Admin** role if it will index files. Sign in as the new account, then open **Document library → Connect Google Drive** and choose the matching Google account. People who will search Drive documents also need to connect their own matching Google account.
 
 An administrator can index or refresh a Google Doc, PDF, or TXT file by supplying its Drive file ID. Drive access follows each user’s own Google permissions, including access inherited on Drive. The connector checks current file accessibility, download capability, and version before retrieval. Changed versions are hidden until an administrator syncs them again, and inaccessible files are excluded when Google is unavailable. The prototype scans up to 300 visible Drive files per access check and uses manual file sync. Slack and Confluence are follow-on integrations.
 

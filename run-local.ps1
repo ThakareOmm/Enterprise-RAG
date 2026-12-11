@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Check, [switch]$NoBrowser, [switch]$Stop)
+param([switch]$Check, [switch]$NoBrowser, [switch]$Stop, [switch]$GoogleDrive)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -124,6 +124,7 @@ if ($Stop) {
     return
 }
 if (!$lock) {
+    if ($GoogleDrive) { throw 'Stop the existing Grove launcher with -Stop before enabling Google Drive.' }
     if ((Test-AppReady $apiUrl) -and (Test-AppReady $frontendUrl)) {
         Write-Host "Grove is already running at $frontendUrl"
         Open-Frontend
@@ -143,6 +144,25 @@ try {
         if (Test-LoopbackPort $port) {
             throw "Port $port is already in use. Stop the existing service before running Grove."
         }
+    }
+
+    $driveClientId = $null
+    $driveClientSecret = $null
+    $driveCallback = $null
+    if ($GoogleDrive) {
+        $driveClientId = $env:GOOGLE_CLIENT_ID
+        if (!$driveClientId) { $driveClientId = Read-Host 'Google OAuth client ID' }
+        $driveClientSecret = $env:GOOGLE_CLIENT_SECRET
+        if (!$driveClientSecret) {
+            $secureSecret = Read-Host 'Google OAuth client secret' -AsSecureString
+            $driveClientSecret = [pscredential]::new('google-oauth', $secureSecret).GetNetworkCredential().Password
+        }
+        if ([string]::IsNullOrWhiteSpace($driveClientId) -or [string]::IsNullOrWhiteSpace($driveClientSecret)) {
+            throw 'Enter both the Google OAuth client ID and client secret.'
+        }
+        $driveClientId = $driveClientId.Trim()
+        $driveClientSecret = $driveClientSecret.Trim()
+        $driveCallback = "$frontendUrl/api/drive/callback"
     }
 
     $settingsPath = Join-Path $runtime 'settings.json'
@@ -173,7 +193,7 @@ try {
         JWT_SECRET = $credentials.jwt; BOOTSTRAP_ADMIN_EMAIL = 'amit@example.test'
         BOOTSTRAP_ADMIN_PASSWORD = $credentials.admin; DEMO_PASSWORD = $credentials.demo
         LLM_BASE_URL = $null; LLM_MODEL = $null; LLM_API_KEY = $null
-        GOOGLE_CLIENT_ID = $null; GOOGLE_CLIENT_SECRET = $null
+        GOOGLE_CLIENT_ID = $driveClientId; GOOGLE_CLIENT_SECRET = $driveClientSecret; GOOGLE_REDIRECT_URI = $driveCallback
     }
     $services = @($api) + $services
     Wait-LocalService 'API' $api { Test-AppReady $apiUrl }
@@ -189,6 +209,7 @@ try {
         throw "Grove's frontend did not load. See the logs in $runtime."
     }
     Write-Host "Grove is ready at $frontendUrl"
+    if ($GoogleDrive) { Write-Host "Google Drive callback $driveCallback" }
     if ($Check) { return }
 
     Write-Host "Admin: amit@example.test / $($credentials.admin)"
