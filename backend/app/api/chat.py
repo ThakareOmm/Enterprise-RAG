@@ -65,7 +65,9 @@ def chat(body: Question, request: Request, session=Depends(identity), conn=Depen
             rows = []
             result, outcome = answer(settings, question, rows, request.app.state.http)
     context_ids = list(dict.fromkeys(row["document_id"] for row in rows))
-    result["documents"] = document_matches(question, rows, "keyword" if vector is None else "vector")
+    cited_chunks = {citation["chunk_id"] for citation in result["citations"]}
+    supporting_rows = [row for row in rows if row["id"] in cited_chunks]
+    result["documents"] = document_matches(question, supporting_rows, "keyword" if vector is None else "vector")
     history = {"id": None, "created_at": None}
     if body.save_history:
         history = conn.execute(
@@ -98,7 +100,15 @@ def history(request: Request, session=Depends(identity), conn=Depends(database, 
         """,
         scope(request, conn, user_id),
     ).fetchall()
-    return [entry | entry.pop("response") for entry in history]
+    turns = []
+    for entry in history:
+        response = entry.pop("response")
+        cited_documents = {citation["document_id"] for citation in response["citations"]}
+        response["documents"] = [
+            match for match in response.get("documents", []) if match["document_id"] in cited_documents
+        ]
+        turns.append(entry | response)
+    return turns
 
 
 @router.delete("/history", status_code=204)

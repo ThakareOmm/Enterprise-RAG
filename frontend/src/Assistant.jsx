@@ -126,8 +126,8 @@ export function Assistant({ api, onSource, roles }) {
               onSource({ ...match, ...source })
             }}><strong>{index + 1}</strong><FileText size={15} />{source.title}{source.page && ` · p. ${source.page}`}</button>
           )}</div>}
-          {!!turn.documents?.length && <section className="matched-documents" aria-label="Retrieved documents">
-            <h3>Retrieved documents</h3>
+          {!!turn.documents?.length && <section className="matched-documents" aria-label="Supporting documents">
+            <h3>Supporting documents</h3>
             {turn.documents.map(match => <article key={match.document_id}>
               <div className="match-heading"><strong>{match.title}</strong><MatchScore match={match} /></div>
               <p>{match.summary}</p>

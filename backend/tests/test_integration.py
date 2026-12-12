@@ -213,6 +213,52 @@ def test_developer_starter_question_answers_from_the_runbook(workspace):
     assert ask(client, developer)["answer"] == NO_EVIDENCE
 
 
+def test_salary_hike_chat_shows_only_supporting_documents(workspace):
+    client, app, _ = workspace
+    app.state.settings = replace(app.state.settings, llm_base_url="", llm_model="")
+    admin = sign_in(client, "amit", admin=True)
+    developer = sign_in(client, "rahul")
+    hr = sign_in(client, "priya")
+    payroll_title = "Employee salary records.txt"
+    report_title = "Confidential salary increment report.txt"
+    payroll_text = "Salary records list basic salary, gross salary, and net salary."
+    report_text = "The salary hike for eligible employees will be six percent."
+
+    for title, content, role in (
+        (payroll_title, payroll_text, "Employee"),
+        (report_title, report_text, "HR"),
+    ):
+        upload = client.post("/api/documents/upload", headers=admin, files={
+            "file": (title, content.encode(), "text/plain"),
+        })
+        assert upload.status_code == 201, upload.text
+        grant = client.post("/api/admin/permissions", headers=admin, json={
+            "document_id": upload.json()["id"], "role": role, "can_read": True,
+        })
+        assert grant.status_code == 200, grant.text
+
+    question = {"question": "What will be salary hike?"}
+    denied = client.post("/api/chat", headers=developer, json=question).json()
+    assert denied["answer"] == NO_EVIDENCE
+    assert denied["citations"] == []
+    assert denied["documents"] == []
+
+    allowed = client.post("/api/chat", headers=hr, json=question).json()
+    assert report_text in allowed["answer"]
+    assert [source["title"] for source in allowed["citations"]] == [report_title]
+    assert [match["title"] for match in allowed["documents"]] == [report_title]
+
+    visible = client.get("/api/documents?q=salary", headers=developer).json()
+    assert [document["title"] for document in visible] == [payroll_title]
+    legacy_card = {"document_id": visible[0]["id"], "title": payroll_title, "summary": payroll_text}
+    with app.state.pool.connection() as conn:
+        conn.execute(
+            "UPDATE chat_history SET response = jsonb_set(response, '{documents}', %s) WHERE id = %s",
+            (Jsonb([legacy_card]), denied["id"]),
+        )
+    assert client.get("/api/chat/history", headers=developer).json()[0]["documents"] == []
+
+
 def test_single_keyword_returns_cited_passages_with_current_permissions(workspace):
     client, app, _ = workspace
     app.state.settings = replace(app.state.settings, llm_base_url="", llm_model="")
@@ -354,6 +400,7 @@ def test_document_lifecycle_replaces_chunks_and_purges_history(workspace):
 
 def test_preview_and_download_require_current_grants_and_version(workspace):
     client, app, _ = workspace
+    app.state.settings = replace(app.state.settings, llm_base_url="", llm_model="")
     admin = sign_in(client, "amit", admin=True)
     developer = sign_in(client, "rahul")
     with pymupdf.open() as pdf:
